@@ -121,6 +121,53 @@ void check_composition() {
     draw(nullptr);
     expect(1, 63, palette[1]);
 }
+
+void check_instruments() {
+    std::array<Texture, 1> pages{};
+    Renderer renderer(pages);
+    FlightFrame frame;
+    frame.serial = 1;
+    frame.near_plane = 1;
+    frame.height = 150;
+    frame.background.assign(frame.area(), 2);
+    frame.after.assign(frame.area(), 1);
+    Picture panel;
+    panel.indices.assign(320 * 200, 0);
+    frame.panel = &panel;
+    frame.window.assign(frame.area(), 1);
+    frame.window[50 * 320 + 110] = 0;
+    frame.hud.strokes = {{100, 50, 120, 50, 3}, {100, 51, 101, 51, 3, true}};
+    frame.needles.push_back({{40, 170, 48, 178, 1}, {}});
+    for (auto i : frame.needles.back().stroke.pixels())
+        frame.needles.back().under.push_back({i, 2});
+    std::array<std::uint32_t, 256> palette{};
+    palette[1] = 0xffcc0000;
+    palette[2] = 0xff00cc00;
+    palette[3] = 0xff0000cc;
+    auto draw = [&](bool covered) {
+        std::vector<std::uint32_t> vga(320 * 200, palette[1]);
+        if (covered)
+            vga[170 * 320 + 40] = palette[3];
+        renderer.present(&frame, palette, vga, 320, 200, {0, 0, 960, 600});
+    };
+    // Sample one of the nine framebuffer pixels within each VGA pixel.
+    auto sample = [](int x, int y, int dx = 1, int dy = 1) {
+        std::uint32_t pixel = 0;
+        glReadPixels(3 * x + dx, 599 - (3 * y + dy), 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, &pixel);
+        return pixel;
+    };
+    draw(false);
+    if (sample(100, 50) != palette[3] || sample(110, 50) != palette[1] ||
+        sample(101, 51, 2, 2) != palette[3] || sample(102, 51) != palette[2])
+        throw std::runtime_error("HUD mask or bitmap coverage");
+    // The corner of the original stair step must show the dial beneath.
+    if (sample(44, 174) != palette[1] || !(sample(44, 174, 0, 2) & 0x00ff00))
+        throw std::runtime_error("missing needle or dial background");
+    draw(true);
+    if (sample(40, 170) != palette[3] || sample(44, 174, 0, 2) != palette[1] ||
+        glGetError() != GL_NO_ERROR)
+        throw std::runtime_error("covered needle did not retain VGA pixels");
+}
 } // namespace
 
 int main() try {
@@ -129,7 +176,7 @@ int main() try {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    auto window = SDL_CreateWindow("render test", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    auto window = SDL_CreateWindow("render test", 960, 600, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     if (!window)
         throw std::runtime_error(SDL_GetError());
     auto context = SDL_GL_CreateContext(window);
@@ -137,6 +184,7 @@ int main() try {
         throw std::runtime_error(SDL_GetError());
     check_pixels();
     check_composition();
+    check_instruments();
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

@@ -213,6 +213,13 @@ void test_steam(const fs::path &game) {
                 require(!view->window[i] || view->panel->indices[i] == 0, "window over panel");
     };
     cockpit("CPFTP1.PIC", 150);
+    frame = probe.frame();
+    std::cerr << frame->hud.strokes.size() << " strokes " << frame->hud.glyphs << " glyphs "
+              << frame->hud.sprites << " sprites " << frame->hud_pixels << " HUD pixels "
+              << frame->needles.size() << " needles\n";
+    require(frame->hud_pixels > 300 && frame->hud.glyphs > 10 && frame->hud.sprites &&
+                frame->needles.size() == 4,
+            "incomplete pilot instruments");
     require(!probe.frame()->window[145 * 320 + 160] && probe.frame()->window[60 * 320 + 160] &&
                 !probe.frame()->window[60 * 320 + 85],
             "instrument or canopy overlap");
@@ -221,6 +228,19 @@ void test_steam(const fs::path &game) {
         run(500);
         cockpit("CPFTP1.PIC", 150);
         require(probe.frame()->terrain_faces > 100, "terrain missing in cockpit");
+    }
+    key("kp4");
+    run(650);
+    frame = probe.frame();
+    require(frame && std::ranges::any_of(
+                         frame->hud.strokes,
+                         [](const Stroke &s) { return std::abs(s.x1 - s.x0) > 8 && s.y0 != s.y1; }),
+            "missing banked HUD lines");
+    for (auto weapon : {"1", "2"}) {
+        key(weapon);
+        run(650);
+        frame = probe.frame();
+        require(frame && frame->hud_pixels && frame->hud.glyphs > 10, "missing weapon HUD");
     }
     key("numlock");
     auto look = [&](const char *button, const char *name, int height) {

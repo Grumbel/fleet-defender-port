@@ -12,6 +12,8 @@ constexpr unsigned start_view = 0xd5ec, draw = 0x60eb, finish = 0x61b1, present 
 constexpr unsigned sky = 0x8110, sky_low = 0x8262, rotate_sky = 0x1eee2, sky_done = 0xd66a;
 constexpr unsigned grid = 0x99eb, face = 0x87ae, second_face = 0x8924, terrain_done = 0xd6da;
 constexpr unsigned masked_copy = 0x24290;
+constexpr unsigned hud_start = 0x1f58c, hud_end = 0x17862;
+constexpr unsigned line = 0xb247, point = 0xb22b, label = 0xb1b4, sprite = 0xb149;
 
 using Bytes = std::span<const std::uint8_t>;
 std::uint16_t word(Bytes b, unsigned offset) { return b[offset] | (b[offset + 1] << 8); }
@@ -35,7 +37,8 @@ FlightCapture::FlightCapture(Machine &m, const Assets &a, bool verify)
     : machine(m), assets(a), verify(verify) {
     constexpr unsigned locations[]{start_view, sky,         sky_low,     rotate_sky,   sky_done,
                                    grid,       face,        second_face, terrain_done, draw,
-                                   finish,     masked_copy, present};
+                                   finish,     masked_copy, present,     hud_start,    hud_end,
+                                   line,       point,       label,       sprite};
     hooks.reserve(std::size(locations));
     try {
         machine.check(uc_ctl_flush_tb(machine.uc_));
@@ -78,6 +81,8 @@ void FlightCapture::callback(uc_engine *, std::uint64_t pc, std::uint32_t, void 
 }
 
 void FlightCapture::observe(unsigned pc) {
+    if (!drawing_hud && (pc == point || pc == label || pc == sprite))
+        return;
     auto &m = machine;
     if (!m.program().ends_with("\\F14.EXE") || m.video_mode() != 0x13) {
         active = false;
@@ -88,6 +93,7 @@ void FlightCapture::observe(unsigned pc) {
     if (pc == start_view) {
         active = false;
         pending = {};
+        drawing_hud = false;
         pitch = 0;
         rows.clear();
         world = nullptr;
@@ -104,7 +110,7 @@ void FlightCapture::observe(unsigned pc) {
     }
     if (pc == present) {
         displayed = {};
-        if (active && !pending.after.empty() && !pending.scene.batches.empty() &&
+        if (active && !drawing_hud && !pending.after.empty() && !pending.scene.batches.empty() &&
             (!pending.panel || std::ranges::find(pending.window, 1) != pending.window.end())) {
             displayed = std::move(pending);
             displayed.serial = ++completed;
@@ -115,6 +121,27 @@ void FlightCapture::observe(unsigned pc) {
     if (!active)
         return;
     switch (pc) {
+    case hud_start: {
+        auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+        // The padlock camera renders its HUD to a separate rotated page.
+        if (pending.panel && Machine::linear(m.peek16(sp + 2), m.peek16(sp)) == hud_end) {
+            track_changes(true);
+            drawing_hud = true;
+        }
+        return;
+    }
+    case hud_end:
+        if (drawing_hud)
+            finish_hud();
+        return;
+    case point:
+    case line:
+        if (drawing_hud || (pc == line && pending.panel))
+            capture_stroke(pc == point);
+        return;
+    case label:
+    case sprite:
+        return capture_bitmap(ds, pc == label);
     case masked_copy:
         if (pending.panel)
             copy_mask();
@@ -177,6 +204,88 @@ void FlightCapture::start_camera(unsigned ds) {
     } else if (pending.height != 170 && pending.height != 199)
         return;
     active = true;
+}
+
+// The VGA jump table already has clipped, local endpoints in AX:BX and
+// CX:DX. The driver keeps the port origin and current ink in its CS.
+void FlightCapture::capture_stroke(bool single) {
+    auto &m = machine;
+    if (!drawing_hud) {
+        // Four dial routines restore the dial face, draw a needle and
+        // blit the rectangle to VGA. Identify them by the far return
+        // above the saved registers and line clipper's two returns.
+        auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+        auto caller = Machine::linear(m.peek16(sp + 14), m.peek16(sp + 12));
+        if (caller != 0x190dc && caller != 0x1920e && caller != 0x18358 && caller != 0x18ffc)
+            return;
+    }
+    unsigned driver = 16u * m.peek16(line + 3);
+    auto state = m.read(driver + 0x19b0, 14);
+    if (16u * word(state, 0) != buffer || state[12] != 0x88)
+        return;
+    int x = word(state, 2), y = word(state, 4);
+    int ax = x + m.reg(UC_X86_REG_AX), by = y + m.reg(UC_X86_REG_BX);
+    Stroke stroke{ax, by, single ? ax : x + m.reg(UC_X86_REG_CX),
+                  single ? by : y + m.reg(UC_X86_REG_DX), state[10]};
+    if (drawing_hud)
+        pending.hud.strokes.push_back(stroke);
+    else {
+        Needle needle{stroke, {}};
+        for (auto i : stroke.pixels())
+            needle.under.push_back({i, m.peek8(buffer + i)});
+        pending.needles.push_back(std::move(needle));
+    }
+}
+
+void FlightCapture::capture_bitmap(unsigned ds, bool text) {
+    auto &m = machine;
+    auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+    auto args = m.read(sp + 4, 8);
+    auto context = m.read(ds + word(args, 0), 18);
+    if (word(context, 0) != 1)
+        return;
+    Hud::Port port{word(context, 2), word(context, 4), word(context, 6), word(context, 8)};
+    int x = std::int16_t(word(args, 2)), y = std::int16_t(word(args, 4));
+    unsigned source = word(args, 6);
+    if (text) {
+        if (word(context, 10) & 1)
+            return;
+        auto driver = 16u * m.peek16(line + 3);
+        auto fonts = 16u * m.peek16(driver + 0x19b8) + 0x630;
+        if (fonts >= 0xa0000)
+            return;
+        pending.hud.text(port, x, y, context[12], m.read(ds + source, 256),
+                         Bytes(m.memory_ + fonts, 0xa0000 - fonts), word(context, 16));
+    } else if (source && 16u * source < 0xa0000) {
+        auto address = 16u * source;
+        pending.hud.sprite(port, x, y, Bytes(m.memory_ + address, 0xa0000 - address));
+    }
+}
+
+void FlightCapture::finish_hud() {
+    drawing_hud = false;
+    auto &m = machine;
+    auto expected = pending.after;
+    pending.hud.rasterize(expected);
+    auto actual = m.read(buffer, pending.area());
+    if (expected != actual) {
+        // Keep the entire VGA HUD if a different font, sprite or
+        // unsupported command would leave a hole in the native layer.
+        pending.hud = {};
+        if (verify) {
+            unsigned i = std::ranges::mismatch(expected, actual).in1 - expected.begin();
+            throw std::runtime_error(
+                "HUD mismatch at " + std::to_string(i % 320) + "," + std::to_string(i / 320) +
+                " expected " + std::to_string(expected[i]) + " got " + std::to_string(actual[i]));
+        }
+        m.log_once("unrecognized HUD draw, retaining VGA overlay");
+        return;
+    }
+    if (verify)
+        for (unsigned i = 0; i < pending.area(); ++i)
+            if (actual[i] != pending.after[i])
+                ++pending.hud_pixels;
+    pending.after = std::move(actual);
 }
 
 // The cockpit blitter copies selected runs from the offscreen page.

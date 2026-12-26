@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "hud.hpp"
 #include "machine.hpp"
 #include "scene.hpp"
 
@@ -15,6 +16,9 @@ struct FlightFrame {
     std::vector<std::uint8_t> window;
     unsigned area() const { return width * height; }
     Scene scene;
+    Hud hud;
+    std::vector<Needle> needles;
+    unsigned hud_pixels = 0;
     std::vector<std::uint8_t> background, after;
     unsigned sky_page = 0;
     std::vector<std::uint8_t> sky_texels, sky_maps, software;
@@ -60,7 +64,7 @@ class FlightCapture {
     std::set<unsigned> checked_pages;
     Machine &machine;
     const Assets &assets;
-    bool verify, active = false;
+    bool verify, active = false, drawing_hud = false;
     unsigned buffer = 0, completed = 0;
     std::vector<uc_hook> hooks;
     FlightFrame pending, displayed;
@@ -71,6 +75,9 @@ class FlightCapture {
     void observe(unsigned pc);
     void start_camera(unsigned ds);
     void copy_mask();
+    void capture_stroke(bool point);
+    void capture_bitmap(unsigned ds, bool text);
+    void finish_hud();
     void sky_row(unsigned ds, bool doubled);
     void project_sky(unsigned ds);
     void terrain_grid(unsigned ds);

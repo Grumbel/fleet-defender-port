@@ -188,6 +188,9 @@ viewport or an unrecognized draw falls back to VGA.
 | d6da | Record the result of the DOS terrain pass |
 | 60eb | Match the resident model, capture its current instance and check its traversal |
 | 61b1 | Complete a model, including its nested calls, before its vertex cache is released |
+| 1f58c, 17862 | Begin the forward HUD and check its result at the far return |
+| b247, b22b | Read clipped line endpoints and individual points |
+| b1b4, b149 | Read HUD labels and sprites |
 | 24290 | Apply cockpit window and instrument copy masks in presentation order |
 | 1e2cb | Publish the completed frame after the simulator copies the view to VGA |
 
@@ -280,13 +283,54 @@ using color alone would also expose scenery through the displays.
 The forward pilot view leaves 25,034 pixels of outside coverage in
 the observed Scramble frame.
 
+### Pilot HUD and needles
+
+The forward HUD draws into the flight page. The padlock camera calls
+the same routine with a different return address and rotates a separate
+page, so it keeps the VGA overlay. The line driver receives clipped
+endpoints in AX, BX, CX and DX. The far jump at b247 gives the driver
+segment. Its data at 19b0 holds the destination segment, followed by
+the X and Y origin. The ink byte is at 19ba. The capture accepts direct
+stores (opcode 88 at 19bc) to the current flight page.
+
+Labels and sprites take a drawing context, signed X and Y and a source
+word on the stack. The context gives the page, origin and inclusive
+local limits. Labels use a string offset in DS and the font number at
+context offset 10 hex. The flight-path marker uses a sprite segment.
+
+* The font directory starts at offset 0630 in the segment at driver
+  offset 19b8. A count precedes one word offset per font, numbered
+  from one. The eight bytes before each bitmap include the first and
+  last character, bytes per glyph row, width, height and spacing. A
+  zero width selects the table of individual widths before the header.
+  The observed fonts store one byte per character across each row,
+  high bit first. String bytes 80 through fe change the ink and ff
+  restores the original color.
+* The sprite begins with width and height words. Each row gives the
+  number of bytes and the leading skip in pixels, both words, followed
+  by palette indices. Zero is transparent.
+
+[The HUD decoder](../src/hud.cpp) replays the commands over a snapshot
+of the flight page. It walks lines in increasing Y to match the VGA
+driver's rounding. Only an exact match across the active viewport
+enables the OpenGL HUD. A mismatch preserves the software overlay
+and fails the optional Steam verification test. The first sampled F1
+frame changes 431 pixels with 22 characters and one sprite.
+
+Four gauge draws return to 190dc, 1920e, 18358 and 18ffc. Before the
+driver draws each needle, the host saves the dial indices underneath.
+It restores them only if every needle pixel still has the expected
+color at presentation time. OpenGL draws the needles and HUD lines as
+quads with antialiased edges. Text and sprite runs retain square edges.
+The cockpit mask and subsequent software graphics clip the HUD.
+
 ### Compositing and color
 
 The offscreen page segment is DS:[1ea0]. DS:[c978] holds the far pointer
 to the active model destination. The host saves the background for
 the active view after the sky pass and tracks software writes between
-the native terrain and model draws. Pixels that changed after the
-final model stay on top, as does the external view's status strip.
+the native terrain, model and HUD draws. Pixels that changed after the
+last captured draw stay on top, as does the external view's status strip.
 The comparison uses displayed colors, so a later write of the same
 color cannot be distinguished. Interleaved software effects may also
 have different occlusion at model edges.
@@ -298,8 +342,8 @@ The indexed layer can be reused between simulator frames while the
 host updates the screen and palette. The raster texture's alpha channel
 selects native scenery, indexed cockpit art or opaque VGA. Outside
 the window, a matching PIC pixel uses the live palette. Changes from
-the panel artwork, including moving needles and lights, retain the
-simulator's color.
+the panel artwork retain the simulator's color except where a verified
+needle restores the dial face.
 
 * DS:[2b3a] points to the color words for flat fills, points, lines and
   texture fallback. High byte 0xff selects a solid color. The span loop
@@ -311,8 +355,8 @@ simulator's color.
 * DS:[007e] and DS:[0080] govern texturing and masked details. OpenGL
   uses the original PCX texel indices and the dynamic palette.
 
-The live path still runs both rasterizers. The DOS code still draws
-dynamic instruments and the HUD. The optional Steam test places the
+The live path still runs both rasterizers. Radar displays, warning lights
+and the attitude indicator still use VGA. The optional Steam test places the
 camera over cell (30, 42) in USAN01 to exercise the terrain pass and
 compares 256 heights and 225 tile IDs with the guest scratch grid.
 

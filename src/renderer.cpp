@@ -7,6 +7,7 @@
 #define GL_GLEXT_PROTOTYPES
 #include <GL/glcorearb.h>
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace fd {
@@ -20,6 +21,7 @@ uniform float nearPlane;
 uniform vec2 scale;
 uniform bool composite;
 out vec3 uvColor;
+out vec2 screenUV;
 flat out ivec3 surface;
 void main() {
     if (composite) {
@@ -28,7 +30,10 @@ void main() {
         uvColor = vec3(uv, 0);
         return;
     }
-    if (nearPlane > 0.0) {
+    if (material.z <= -3.0) {
+        screenUV = position.xy / vec2(320,200);
+        gl_Position = vec4(screenUV * vec2(2,-2) + vec2(-1,1), 0, 1);
+    } else if (nearPlane > 0.0) {
         gl_Position = vec4(position.xy, position.z - 2.0 * nearPlane, position.z);
     } else {
         vec3 p = position * basis;
@@ -51,6 +56,7 @@ uniform float nearPlane;
 uniform int paletteRow;
 uniform bool composite;
 in vec3 uvColor;
+in vec2 screenUV;
 flat in ivec3 surface;
 out vec4 color;
 
@@ -72,6 +78,19 @@ void main() {
             int index = lookup(texture(geometry, uvColor.xy).rg, base);
             color = texelFetch(palettes, ivec2(index, paletteRow), 0);
         }
+        return;
+    }
+    if (surface.z <= -3) {
+        // A stroke's local X runs along the segment, Y across it.
+        // Keep bitmap spans square. Antialias the vector edges over
+        // one framebuffer pixel even on non-square VGA displays.
+        vec2 edge = abs(uvColor.xy) - vec2(uvColor.z,0);
+        vec2 aa = max(fwidth(uvColor.xy),vec2(0.0001));
+        vec2 coverage = clamp(0.5 + (0.5 - edge) / aa, 0.0, 1.0);
+        float alpha = surface.y == 1 ? 1.0 : min(coverage.x,coverage.y);
+        float layer = texture(raster, screenUV).a;
+        if (surface.z == -3 && layer > 0.25) discard;
+        color = vec4(texelFetch(palettes,ivec2(surface.x,paletteRow),0).rgb, alpha);
         return;
     }
     int index = int(round(uvColor.z));
@@ -101,6 +120,23 @@ void main() {
         color = texelFetch(palettes, ivec2(index, surface.x), 0);
 }
 )";
+
+// A screen-space quad gives diagonal strokes a constant width in
+// original pixels without relying on driver-specific wide GL lines.
+void append_stroke(std::vector<DrawVertex> &vertices, const Stroke &stroke, bool needle) {
+    float dx = stroke.x1 - stroke.x0, dy = stroke.y1 - stroke.y0;
+    float length = std::hypot(dx, dy);
+    float c = length ? dx / length : 1, s = length ? dy / length : 0;
+    float x = (stroke.x0 + stroke.x1 + 1) * 0.5f, y = (stroke.y0 + stroke.y1 + 1) * 0.5f;
+    float padding = stroke.bitmap ? 0.5f : 1.5f;
+    for (unsigned k : {0, 1, 2, 0, 2, 3}) {
+        float along = (k == 1 || k == 2 ? 1 : -1) * (length / 2 + padding);
+        float across = k >= 2 ? padding : -padding;
+        vertices.push_back({{x + c * along - s * across, y + s * along + c * across, 0},
+                            {along, across, length / 2},
+                            {float(stroke.color), float(stroke.bitmap), needle ? -4.f : -3.f}});
+    }
+}
 
 GLuint compile(GLenum type, const char *source) {
     GLuint shader = glCreateShader(type);
@@ -215,10 +251,25 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
     glDisable(GL_DITHER);
     glUseProgram(program);
     glBindVertexArray(vao);
+    std::vector<DrawVertex> instruments;
     if (frame && width == 320 && height == 200) {
+        instruments.reserve(6 * (frame->hud.strokes.size() + frame->needles.size()));
+        for (auto &stroke : frame->hud.strokes)
+            append_stroke(instruments, stroke, false);
+        for (auto &needle : frame->needles) {
+            // If another draw has covered the needle since the dial
+            // was copied, keep the complete software result instead.
+            if (!std::ranges::all_of(needle.under, [&](auto pixel) {
+                    return pixels[pixel.offset] == palette[needle.stroke.color];
+                }))
+                continue;
+            for (auto [offset, color] : needle.under)
+                pixels[offset] = 0x80000000u | (unsigned(color) << 16);
+            append_stroke(instruments, needle.stroke, true);
+        }
         // Alpha tags the source. Zero selects the projected scene,
         // half selects indexed PIC artwork and one retains the VGA
-        // overlay, including needles, warning lamps and HUD symbology.
+        // overlay, including warning lamps and unsupported HUD modes.
         for (unsigned i = 0; i < pixels.size(); ++i) {
             if (i < frame->after.size() && (!frame->panel || frame->window[i])) {
                 if ((frame->software.empty() || !frame->software[i]) &&
@@ -289,6 +340,16 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
     glUniform1f(glGetUniformLocation(program, "nearPlane"), frame ? frame->near_plane : 0);
     glUniform1i(glGetUniformLocation(program, "composite"), 1);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (!instruments.empty()) {
+        glUniform1i(glGetUniformLocation(program, "composite"), 0);
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(DrawVertex) * instruments.size(), instruments.data(),
+                     GL_STREAM_DRAW);
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glDrawArrays(GL_TRIANGLES, 0, instruments.size());
+        glDisable(GL_BLEND);
+    }
     if (auto error = glGetError())
         throw std::runtime_error("OpenGL composition failed " + std::to_string(error));
 }

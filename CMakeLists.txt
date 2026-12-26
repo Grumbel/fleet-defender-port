@@ -33,7 +33,7 @@ target_include_directories(machine SYSTEM PRIVATE third_party/font8x8)
 target_compile_options(machine PRIVATE -Wall -Wextra)
 target_link_libraries(machine PUBLIC PkgConfig::UNICORN PRIVATE nuked_opl3)
 
-add_library(renderer STATIC src/flight.cpp src/scene.cpp src/renderer.cpp)
+add_library(renderer STATIC src/flight.cpp src/hud.cpp src/scene.cpp src/renderer.cpp)
 target_compile_options(renderer PRIVATE -Wall -Wextra)
 target_link_libraries(renderer PUBLIC machine models OpenGL::GL)
 
@@ -51,6 +51,10 @@ if(BUILD_TESTING)
   target_link_libraries(render-tests PRIVATE renderer SDL3::SDL3)
   add_test(NAME render COMMAND render-tests)
   set_tests_properties(render PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
+
+  add_executable(hud-tests tests/hud.cpp)
+  target_link_libraries(hud-tests PRIVATE renderer)
+  add_test(NAME hud COMMAND hud-tests)
 
   add_executable(model-tests tests/models.cpp)
   target_link_libraries(model-tests PRIVATE models)

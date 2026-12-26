@@ -72,11 +72,16 @@ toggle **Num Lock** once. Scripted runs accept `--key 11000:numlock`.
 OpenGL draws clouds, water, textured terrain and 3DZ models at window
 resolution using the simulator's camera, draw order and palette.
 Cockpit views use the original indexed panel art and window masks.
+In the forward pilot view, OpenGL draws the HUD lines and four gauge
+needles at window resolution. Labels and the flight-path marker use
+the game's bitmap fonts and sprite. Bank the jet with keypad **4** or
+**6** and press **1** or **2** to see the weapon displays.
+
 Scramble starts above the clouds, where the game skips the ground mesh.
-The DOS renderer still runs and supplies moving instruments, HUD,
-sky gradient, status messages and software effects. The rear seat's
-downward radar view uses VGA. Both rendering paths still incur the
-CPU cost of the DOS renderer.
+The DOS renderer still runs and supplies the other instruments, rotated
+HUD views, sky gradient, status messages and software effects. The rear
+seat's downward radar view uses VGA. Both paths still incur the CPU
+cost of the DOS renderer.
 
 To reproduce the chase view without a visible window, run
 
@@ -146,7 +151,8 @@ The flight test uses a temporary state directory. It checks audio,
 clicks Scramble, takes off, changes views and compares native surface
 ordering, transforms and projection with the simulator in F5. A test-only
 camera position below the clouds checks the terrain grid, cloud and
-water samples and land draws in F5 and F1. The test visits both seats,
+water samples and land draws in F5 and F1. The test compares HUD pixels
+with the simulator during a bank and weapon changes, visits both seats,
 checks the window masks and verifies the radar view falls back to VGA.
 The asset test decodes all cockpit pictures and builds a draw list for
 every model and world. To inspect the VGA output of a similar flight,
