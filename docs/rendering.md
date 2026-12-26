@@ -30,6 +30,24 @@ interpreting the object IDs in a trace.
   origin. F14LT103 and F14RT103 are separate markings. F14SMLO3,
   F14SMC02, F14SMR01, F14SMM03 and F14SMX01 supply simpler geometry.
 
+### Cockpit pictures
+
+The fourteen CP*.PIC files include six directions for each seat and
+two instrument sheets. Each file has two chunks with a two-byte tag
+and a little-endian payload length. The M0 payload starts with first
+and last palette indices, followed by six-bit RGB triples and padding
+to an even length. Some files define only entries 0–94. X0 contains
+width and height words (320×200), a maximum code width byte (11) and
+the compressed pixel stream.
+
+[The decoder](../src/cockpit.cpp) reads LZW codes least significant
+bit first. Literals occupy 0–255. The first dictionary entry is 257.
+The width grows from 9 to 10 and 11 bits when the next available
+index reaches 512 and 1,024. The table restarts at 2,048 without a
+clear code. In the decompressed bytes, 0x90 followed by a nonzero
+count repeats the preceding pixel to that total length. A zero
+count escapes a literal 0x90. Runs can cross row boundaries.
+
 ### World files
 
 INDIA09, KOR04, MEDN01, NCN01 and USAN01 each occupy 862,992 bytes.

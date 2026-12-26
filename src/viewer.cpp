@@ -25,6 +25,7 @@ void run(SDL_Window *window, const Assets &assets, std::string name, const std::
     Renderer renderer(assets.textures);
     View view;
     bool terrain = assets.worlds.contains(name);
+    bool cockpit = assets.cockpits.contains(name);
     std::vector<std::string> names;
     int x = 0, y = 0;
     auto reset = [&] {
@@ -38,7 +39,10 @@ void run(SDL_Window *window, const Assets &assets, std::string name, const std::
             y = peak / World::side;
         }
     };
-    if (terrain) {
+    if (cockpit) {
+        for (auto &[key, picture] : assets.cockpits)
+            names.push_back(key);
+    } else if (terrain) {
         for (auto &[key, world] : assets.worlds)
             names.push_back(key);
     } else {
@@ -52,9 +56,20 @@ void run(SDL_Window *window, const Assets &assets, std::string name, const std::
         if (!SDL_GetWindowSizeInPixels(window, &w, &h))
             throw std::runtime_error(SDL_GetError());
         if (w > 0 && h > 0) {
-            auto scene = terrain ? survey(assets.worlds.at(name), x, y, view.textured)
-                                 : make_scene(assets, name, view);
-            renderer.draw(scene, view, w, h);
+            if (cockpit) {
+                auto &picture = assets.cockpits.at(name);
+                std::vector<std::uint32_t> pixels;
+                pixels.reserve(picture.indices.size());
+                for (auto index : picture.indices)
+                    pixels.push_back(picture.palette[index]);
+                int unit = std::min(w / 4, h / 3);
+                renderer.present(nullptr, picture.palette, pixels, Picture::width, Picture::height,
+                                 {(w - 4 * unit) / 2, (h - 3 * unit) / 2, 4 * unit, 3 * unit});
+            } else {
+                auto scene = terrain ? survey(assets.worlds.at(name), x, y, view.textured)
+                                     : make_scene(assets, name, view);
+                renderer.draw(scene, view, w, h);
+            }
             if (!output.empty()) {
                 screenshot(output, w, h);
                 return;
@@ -68,6 +83,8 @@ void run(SDL_Window *window, const Assets &assets, std::string name, const std::
         if (terrain)
             title = name + " (" + std::to_string(x) + ", " + std::to_string(y) +
                     ") | WASD move, arrows change world, drag to orbit, wheel to zoom";
+        if (cockpit)
+            title = name + " | arrows change picture, Esc exits";
         SDL_SetWindowTitle(window, title.c_str());
         SDL_Event event;
         if (!SDL_WaitEvent(&event))
@@ -130,11 +147,13 @@ void run(SDL_Window *window, const Assets &assets, std::string name, const std::
 int main(int argc, char **argv) try {
     std::filesystem::path game;
     std::string name = "F14", output;
-    bool list = false, check = false, terrain = false;
+    bool list = false, check = false;
+    std::string kind = "--model";
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--help") {
-            std::cout << "Usage: fleet-defender-viewer [--model NAME | --world NAME] [--screenshot "
+            std::cout << "Usage: fleet-defender-viewer [--model NAME | --world NAME | --cockpit "
+                         "NAME] [--screenshot "
                          "FILE] [--list "
                          "| --check] [GAME_DIR]\n";
             return 0;
@@ -142,8 +161,8 @@ int main(int argc, char **argv) try {
             list = true;
         else if (arg == "--check")
             check = true;
-        else if ((arg == "--model" || arg == "--world") && i + 1 < argc) {
-            terrain = arg == "--world";
+        else if ((arg == "--model" || arg == "--world" || arg == "--cockpit") && i + 1 < argc) {
+            kind = arg;
             name = argv[++i];
         } else if (arg == "--screenshot" && i + 1 < argc)
             output = argv[++i];
@@ -165,6 +184,8 @@ int main(int argc, char **argv) try {
         for (auto &[key, m] : assets.models)
             std::cout << key << '\t' << m.vertices.size() << '\t' << m.nodes.size() << '\t'
                       << m.joints.size() << '\t' << m.texture << '\n';
+        for (auto &[key, picture] : assets.cockpits)
+            std::cout << key << '\n';
         for (auto &[key, world] : assets.worlds)
             std::cout << key << '\n';
         return 0;
@@ -180,7 +201,12 @@ int main(int argc, char **argv) try {
     }
     for (char &c : name)
         c = char(std::toupper(static_cast<unsigned char>(c)));
-    if (terrain) {
+    if (kind == "--cockpit") {
+        if (!name.ends_with(".PIC"))
+            name += ".PIC";
+        if (!assets.cockpits.contains(name))
+            throw std::runtime_error("unknown cockpit picture " + name);
+    } else if (kind == "--world") {
         if (!name.ends_with(".WLD"))
             name += ".WLD";
         if (!assets.worlds.contains(name))

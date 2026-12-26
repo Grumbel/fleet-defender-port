@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "cockpit.hpp"
 #include "model.hpp"
 #include "world.hpp"
 #include <iostream>
@@ -59,6 +60,52 @@ void model_test() {
     require(m.draw_order(eye, 2) == Order{1, 2}, "scaled plane distance");
 }
 
+void cockpit_test() {
+    // One padded DAC entry and a stream crossing both code width
+    // transitions and the implicit dictionary reset at code 1792.
+    std::vector<std::uint8_t> data{'M', '0', 6, 0, 7,  7, 63,  0, 0, 255,
+                                   'X', '0', 0, 0, 64, 1, 200, 0, 11};
+    unsigned pending = 0, bits = 0, position = 0;
+    auto put = [&](unsigned code) {
+        pending |= code << bits;
+        bits += position < 256 ? 9 : position < 768 ? 10 : 11;
+        position = (position + 1) % 1792;
+        while (bits >= 8) {
+            data.push_back(pending);
+            pending >>= 8;
+            bits -= 8;
+        }
+    };
+    for (unsigned code : {7, 257, 0x90, 255, 0x90, 0})
+        put(code); // three 7s, another 254 copies and a literal 0x90
+    for (unsigned i = 0; i < 2048; ++i)
+        put(i % 100);
+    for (unsigned n = 64000 - 258 - 2048; n;) {
+        unsigned length = std::min(255u, n);
+        put(8);
+        put(0x90);
+        put(length);
+        n -= length;
+    }
+    if (bits)
+        data.push_back(pending);
+    data[12] = data.size() - 14;
+    data[13] = (data.size() - 14) >> 8;
+    auto pic = decode_cockpit(data);
+    require(pic.palette[7] == 0xffff0000 && pic.indices.size() == 64000 && pic.indices[256] == 7 &&
+                pic.indices[257] == 0x90 && pic.indices[258 + 2047] == 47 &&
+                pic.indices.back() == 8,
+            "PIC dictionary, runs or palette");
+    reject(decode_cockpit, std::span(data).first(data.size() - 1));
+    for (unsigned offset : {6, 14, 18, 19}) {
+        auto bad = data;
+        bad.at(offset) = offset == 19 ? 0x90 : 255;
+        reject(decode_cockpit, bad);
+    }
+    data[20] |= 1; // first code exceeds the empty dictionary
+    reject(decode_cockpit, data);
+}
+
 void world_test() {
     std::vector<std::uint8_t> data(862992);
     data[2] = 63;
@@ -109,6 +156,7 @@ int main() try {
     model_test();
     texture_test();
     world_test();
+    cockpit_test();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

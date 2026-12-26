@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "cockpit.hpp"
 #include "drive.hpp"
 #include "model.hpp"
 #include "world.hpp"
@@ -23,6 +24,7 @@ struct Assets {
     std::vector<Texture> textures;
     unsigned cloud_page;
     std::map<std::string, World> worlds;
+    std::map<std::string, Picture> cockpits;
     explicit Assets(const Drive &drive);
     void describe() const;
 };

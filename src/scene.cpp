@@ -30,6 +30,13 @@ Assets::Assets(const Drive &drive) {
     textures.push_back(decode_pcx(drive.load("CLDWTR5.PCX")));
     if (textures.back().height != 256)
         throw std::runtime_error("expected a 256x256 cloud and water page");
+    for (auto &file : drive.list("CP*.PIC")) {
+        try {
+            cockpits.emplace(file.name, decode_cockpit(drive.load(file.name)));
+        } catch (const std::exception &error) {
+            throw std::runtime_error(file.name + ": " + error.what());
+        }
+    }
     for (auto &file : drive.list("*.WLD")) {
         try {
             worlds.emplace(file.name, decode_world(drive.load(file.name), textures));
@@ -78,6 +85,7 @@ void Assets::describe() const {
     }
     std::cout << models.size() << " models, " << pages.size() << " model textures, " << vertices
               << " vertices, " << nodes << " nodes\n";
+    std::cout << cockpits.size() << " cockpit and instrument pictures\n";
     std::cout << worlds.size() << " worlds, " << worlds.size() * World::atlas_count
               << " terrain pages, 1 cloud and water page\n";
     for (unsigned i = 0; i < counts.size(); ++i)
