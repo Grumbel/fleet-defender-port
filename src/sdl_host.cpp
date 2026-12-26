@@ -159,6 +159,9 @@ struct SdlHost::Impl {
     std::unique_ptr<Assets> assets;
     std::unique_ptr<FlightCapture> capture;
     std::unique_ptr<Renderer> gl;
+    unsigned presented = 0;
+    int presented_width = 0, presented_height = 0;
+    FlightCapture::Raster previous;
     SDL_Texture *texture = nullptr;
     SDL_AudioStream *audio = nullptr;
     SDL_Joystick *joystick = nullptr;
@@ -174,15 +177,30 @@ struct SdlHost::Impl {
         return {(w - rw) / 2, (h - rh) / 2, rw, rh};
     }
 
-    void draw_gl(Machine &machine) {
+    bool draw_gl(Machine &machine, bool screenshot = false) {
         int w, h;
         checked(SDL_GetWindowSizeInPixels(window, &w, &h));
         if (w <= 0 || h <= 0)
-            return;
+            return false;
         width = machine.width();
         height = machine.height();
         auto raster = capture->raster();
-        gl->present(capture->frame(), raster.palette, raster.pixels, width, height, viewport(w, h));
+        auto frame = capture->frame();
+        if (!screenshot) {
+            // The guest may update a menu, cursor or palette independently
+            // of the 3D view. Only skip an identical, already swapped image.
+            if (frame && frame->serial == presented && w == presented_width &&
+                h == presented_height && previous.palette == raster.palette &&
+                previous.pixels == raster.pixels)
+                return false;
+            presented = frame ? frame->serial : 0;
+            presented_width = w;
+            presented_height = h;
+            if (frame)
+                previous = raster;
+        }
+        gl->present(frame, raster.palette, raster.pixels, width, height, viewport(w, h));
+        return true;
     }
 
     void close_joystick() {
@@ -335,6 +353,11 @@ bool SdlHost::poll(Machine &machine) {
             if (const auto code = scancode(event.key.scancode); s.held.erase(code))
                 machine.key(code, false);
             break;
+        case SDL_EVENT_WINDOW_EXPOSED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WINDOW_RESTORED:
+            s.presented = 0;
+            break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             release_all();
             break;
@@ -389,7 +412,7 @@ unsigned SdlHost::native_frames() const { return impl_->capture ? impl_->capture
 
 std::vector<std::uint8_t> SdlHost::capture_png(Machine &machine) {
     auto &s = *impl_;
-    s.draw_gl(machine);
+    s.draw_gl(machine, true);
     int w, h;
     checked(SDL_GetWindowSizeInPixels(s.window, &w, &h));
     return read_frame_png(w, h);
@@ -398,8 +421,8 @@ std::vector<std::uint8_t> SdlHost::capture_png(Machine &machine) {
 void SdlHost::present(Machine &machine) {
     auto &s = *impl_;
     if (s.gl) {
-        s.draw_gl(machine);
-        checked(SDL_GL_SwapWindow(s.window));
+        if (s.draw_gl(machine))
+            checked(SDL_GL_SwapWindow(s.window));
         return;
     }
     const auto image = machine.pixels();

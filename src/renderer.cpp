@@ -491,18 +491,52 @@ void Renderer::submit(const Scene &scene, const View &view, const Viewport &view
     glUniform2f(glGetUniformLocation(program, "scale"), scale / width, scale / height);
     glBufferData(GL_ARRAY_BUFFER, sizeof(DrawVertex) * scene.vertices.size(), scene.vertices.data(),
                  GL_STREAM_DRAW);
-    for (auto batch : scene.batches) {
-        if (batch.tint) {
-            // The canopy translates the previously drawn pixel through
-            // a guest lookup table. Snapshot it to avoid texture feedback.
-            glActiveTexture(GL_TEXTURE4);
-            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+    // Keep painter order, batching adjacent fans, lines or points.
+    // A tint polygon must see every preceding draw, including other tints.
+    std::vector<GLint> first;
+    std::vector<GLsizei> counts;
+    first.reserve(scene.batches.size());
+    counts.reserve(scene.batches.size());
+    GLenum primitive = GL_TRIANGLE_FAN;
+    auto flush = [&] {
+        if (!first.empty()) {
+            glMultiDrawArrays(primitive, first.data(), counts.data(), first.size());
+            first.clear();
+            counts.clear();
         }
-        GLenum primitive = batch.count == 1   ? GL_POINTS
-                           : batch.count == 2 ? GL_LINES
-                                              : GL_TRIANGLE_FAN;
-        glDrawArrays(primitive, batch.first, batch.count);
+    };
+    for (auto batch : scene.batches) {
+        GLenum next = batch.count == 1 ? GL_POINTS : batch.count == 2 ? GL_LINES : GL_TRIANGLE_FAN;
+        if (next != primitive || batch.tint)
+            flush();
+        primitive = next;
+        if (batch.tint) {
+            // Only copy the area sampled by this polygon. Projected
+            // extrema are at vertices unless the near plane clips it.
+            int left = width, bottom = height, right = 0, top = 0;
+            for (auto &vertex : std::span(scene.vertices).subspan(batch.first, batch.count)) {
+                auto [px, py, depth] = vertex.position;
+                if (depth < near_plane) {
+                    left = bottom = 0;
+                    right = width;
+                    top = height;
+                    break;
+                }
+                int sx = int(std::clamp(px / depth * 0.5f + 0.5f, 0.f, 1.f) * width);
+                int sy = int(std::clamp(py / depth * 0.5f + 0.5f, 0.f, 1.f) * height);
+                left = std::min(left, std::max(0, sx - 1));
+                bottom = std::min(bottom, std::max(0, sy - 1));
+                right = std::max(right, std::min(width, sx + 2));
+                top = std::max(top, std::min(height, sy + 2));
+            }
+            glActiveTexture(GL_TEXTURE4);
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, left, bottom, left, bottom, right - left,
+                                top - bottom);
+        }
+        first.push_back(batch.first);
+        counts.push_back(batch.count);
     }
+    flush();
     if (auto error = glGetError())
         throw std::runtime_error("OpenGL error " + std::to_string(error));
 }

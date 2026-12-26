@@ -79,6 +79,17 @@ void check_composition() {
     frame.scene.append(cmd, triangle, 0, false, false, 0xfa00);
     draw(&frame);
     expect(32, 32, palette[4]);
+    // Each small overlapping tint reads the preceding polygon, even
+    // when several fans can otherwise be submitted in one call.
+    ++frame.serial;
+    frame.tint[4] = 2;
+    std::array<Vec3, 3> glass{Vec3{-0.5f, -0.5f, 2}, Vec3{0.5f, -0.5f, 2}, Vec3{0, 0.5f, 2}};
+    frame.scene.append(cmd, glass, 0, false, false, 0xfa00);
+    frame.scene.append(cmd, glass, 0, false, false, 0xfa00);
+    frame.tint[2] = 3;
+    draw(&frame);
+    expect(32, 32, palette[3]);
+    expect(20, 32, palette[4]);
     // A cloud row wraps negative U and positive V within the bottom
     // right quadrant of the live page, then translates through row 7.
     ++frame.serial;
