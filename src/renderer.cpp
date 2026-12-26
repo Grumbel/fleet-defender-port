@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "renderer.hpp"
+#include "flight.hpp"
+#include "png.hpp"
 #define GL_GLEXT_PROTOTYPES
 #include <GL/glcorearb.h>
 #include <algorithm>
@@ -14,13 +16,25 @@ layout(location=0) in vec3 position;
 layout(location=1) in vec3 attributes;
 layout(location=2) in vec3 material;
 uniform mat3 basis;
+uniform float nearPlane;
 uniform vec2 scale;
+uniform bool composite;
 out vec3 uvColor;
 flat out ivec3 surface;
 void main() {
-    vec3 p = position * basis;
-    float depth = 3.0 - p.z;
-    gl_Position = vec4(p.xy * scale, 1.02 * depth - 0.202, depth);
+    if (composite) {
+        vec2 uv = vec2(gl_VertexID == 1 ? 2 : 0, gl_VertexID == 2 ? 2 : 0);
+        gl_Position = vec4(uv*2.0-1.0, 0.0, 1.0);
+        uvColor = vec3(uv, 0);
+        return;
+    }
+    if (nearPlane > 0.0) {
+        gl_Position = vec4(position.xy, position.z - 2.0 * nearPlane, position.z);
+    } else {
+        vec3 p = position * basis;
+        float depth = 3.0 - p.z;
+        gl_Position = vec4(p.xy * scale, 1.02 * depth - 0.202, depth);
+    }
     uvColor = attributes;
     surface = ivec3(material);
 }
@@ -29,18 +43,54 @@ void main() {
 const char *fragment_shader = R"(#version 330 core
 uniform usampler2DArray pages;
 uniform sampler2D palettes;
+uniform sampler2D raster;
+uniform sampler2D geometry;
+uniform sampler2D underlay;
+uniform float nearPlane;
+uniform int paletteRow;
+uniform bool composite;
 in vec3 uvColor;
 flat in ivec3 surface;
 out vec4 color;
+
+// The offscreen model pass stores an index and a coverage flag in RG8.
+// Uncovered pixels get their index from the original scenery. Opaque VGA
+// pixels contain later software graphics and take priority in the final pass.
+int lookup(vec2 sampleRG, vec4 base) {
+    return int(round(255.0 * (sampleRG.g > 0.5 ? sampleRG.r : base.r)));
+}
+
 void main() {
+    if (composite) {
+        vec4 base = texture(raster, vec2(uvColor.x, 1.0-uvColor.y));
+        if (base.a > 0.5 || nearPlane == 0.0)
+            color = base;
+        else {
+            int index = lookup(texture(geometry, uvColor.xy).rg, base);
+            color = texelFetch(palettes, ivec2(index, paletteRow), 0);
+        }
+        return;
+    }
     int index = int(round(uvColor.z));
-    if (surface.z != 0) {
+    if (surface.z > 0) {
         ivec2 uv = ivec2(round(uvColor.xy));
         index = int(texelFetch(pages, ivec3(uv, surface.x), 0).r);
         if (surface.z == 2 && index == 0) discard;
         index = (index + surface.y) & 255;
+    } else if (surface.z < 0) {
+        vec2 uv = gl_FragCoord.xy / vec2(textureSize(underlay, 0));
+        ivec2 pixel = ivec2(vec2(uv.x,1.0-uv.y) * vec2(320,200));
+        if (surface.z == -1) {
+            vec4 base = texelFetch(raster, pixel, 0);
+            index = lookup(texelFetch(underlay, ivec2(gl_FragCoord.xy), 0).rg, base);
+            index = int(round(255.0 * texelFetch(palettes, ivec2(index, paletteRow+1), 0).r));
+        } else if (((pixel.x + pixel.y) & 1) != 0)
+            index = surface.y;
     }
-    color = texelFetch(palettes, ivec2(index, surface.x), 0);
+    if (nearPlane > 0.0)
+        color = vec4(float(index)/255.0, 1.0, 0.0, 1.0);
+    else
+        color = texelFetch(palettes, ivec2(index, surface.x), 0);
 }
 )";
 
@@ -59,6 +109,19 @@ GLuint compile(GLenum type, const char *source) {
 }
 
 } // namespace
+
+std::vector<std::uint8_t> read_frame_png(int width, int height) {
+    if (width <= 0 || height <= 0)
+        throw std::runtime_error("empty OpenGL viewport");
+    std::vector<std::uint32_t> pixels(width * height);
+    glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data());
+    if (glGetError() != GL_NO_ERROR)
+        throw std::runtime_error("OpenGL screenshot readback failed");
+    for (int y = 0; y < height / 2; ++y)
+        std::swap_ranges(pixels.begin() + y * width, pixels.begin() + (y + 1) * width,
+                         pixels.begin() + (height - 1 - y) * width);
+    return encode_png(width, height, pixels);
+}
 
 Renderer::Renderer(std::span<const Texture> pages) : program(glCreateProgram()) {
     for (auto shader :
@@ -94,7 +157,7 @@ Renderer::Renderer(std::span<const Texture> pages) : program(glCreateProgram()) 
         std::ranges::copy(page.indices, indices.begin() + 65536 * i);
         palettes.insert(palettes.end(), page.palette.begin(), page.palette.end());
     }
-    glGenTextures(2, textures);
+    glGenTextures(5, textures);
     auto bind = [&](unsigned unit, GLenum target, const char *name) {
         glActiveTexture(GL_TEXTURE0 + unit);
         glBindTexture(target, textures[unit]);
@@ -106,17 +169,105 @@ Renderer::Renderer(std::span<const Texture> pages) : program(glCreateProgram()) 
     glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R8UI, 256, 256, pages.size(), 0, GL_RED_INTEGER,
                  GL_UNSIGNED_BYTE, indices.data());
     bind(1, GL_TEXTURE_2D, "palettes");
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 256, pages.size(), 0, GL_RGB, GL_UNSIGNED_BYTE,
+    palette_row = int(pages.size());
+    palettes.resize(768 * (palette_row + 2));
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 256, palette_row + 2, 0, GL_RGB, GL_UNSIGNED_BYTE,
                  palettes.data());
+    glUniform1i(glGetUniformLocation(program, "paletteRow"), palette_row);
+    bind(2, GL_TEXTURE_2D, "raster");
+    bind(3, GL_TEXTURE_2D, "geometry");
+    bind(4, GL_TEXTURE_2D, "underlay");
+    glGenFramebuffers(1, &target);
 }
+
 Renderer::~Renderer() {
-    glDeleteTextures(2, textures);
+    glDeleteFramebuffers(1, &target);
+    glDeleteTextures(5, textures);
     glDeleteBuffers(1, &buffer);
     glDeleteVertexArrays(1, &vao);
     glDeleteProgram(program);
 }
 
 void Renderer::draw(const Scene &scene, const View &view, int width, int height) {
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glClearColor(0.13f, 0.2f, 0.28f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    submit(scene, view, {0, 0, width, height}, 0);
+}
+
+void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 256> palette,
+                       std::span<std::uint32_t> pixels, int width, int height,
+                       const Viewport &viewport) {
+    auto [x, y, w, h] = viewport;
+    if (w <= 0 || h <= 0)
+        return;
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_DITHER);
+    glUseProgram(program);
+    glBindVertexArray(vao);
+    if (frame && width == 320 && height == 200) {
+        // Keep palette indices until composition. RGB pixels with alpha 1
+        // belong to the HUD or software draws after the final model.
+        for (unsigned i = 0; i < frame->after.size(); ++i)
+            if (pixels[i] == palette[frame->after[i]])
+                pixels[i] = std::uint32_t(frame->background[i]) << 16;
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, textures[1]);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, palette_row, 256, 1, GL_BGRA, GL_UNSIGNED_BYTE,
+                        palette.data());
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, palette_row + 1, 256, 1, GL_RED, GL_UNSIGNED_BYTE,
+                        frame->tint.data());
+    } else
+        frame = nullptr;
+
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, textures[2]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_BGRA, GL_UNSIGNED_BYTE,
+                 pixels.data());
+    // The host refreshes more often than the simulator submits scenes.
+    // Reuse the indexed layer while still updating the VGA and DAC.
+    if (!frame)
+        rendered = 0;
+    else if (!frame->serial || frame->serial != rendered || w != target_width ||
+             h != target_height) {
+        for (int i : {3, 4}) {
+            glActiveTexture(GL_TEXTURE0 + i);
+            glBindTexture(GL_TEXTURE_2D, textures[i]);
+            if (w != target_width || h != target_height)
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, w, h, 0, GL_RG, GL_UNSIGNED_BYTE, nullptr);
+        }
+        target_width = w;
+        target_height = h;
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[3], 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            throw std::runtime_error("incomplete model framebuffer");
+        // Do not sample the active draw attachment.
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        submit(frame->scene, {}, {0, 0, w, h}, frame->near_plane);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, textures[3]);
+        rendered = frame->serial;
+    }
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(x, y, w, h);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glUniform1f(glGetUniformLocation(program, "nearPlane"), frame ? frame->near_plane : 0);
+    glUniform1i(glGetUniformLocation(program, "composite"), 1);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (auto error = glGetError())
+        throw std::runtime_error("OpenGL composition failed " + std::to_string(error));
+}
+
+void Renderer::submit(const Scene &scene, const View &view, const Viewport &viewport,
+                      float near_plane) {
+    auto [x, y, width, height] = viewport;
     glUseProgram(program);
     glBindVertexArray(vao);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
@@ -124,11 +275,9 @@ void Renderer::draw(const Scene &scene, const View &view, int width, int height)
     glBindTexture(GL_TEXTURE_2D_ARRAY, textures[0]);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, textures[1]);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glClearColor(0.13f, 0.2f, 0.28f, 1);
-    glViewport(0, 0, width, height);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glViewport(x, y, width, height);
+    glUniform1f(glGetUniformLocation(program, "nearPlane"), near_plane);
+    glUniform1i(glGetUniformLocation(program, "composite"), 0);
     glPolygonMode(GL_FRONT_AND_BACK, view.wireframe ? GL_LINE : GL_FILL);
     auto basis = view.basis();
     glUniformMatrix3fv(glGetUniformLocation(program, "basis"), 1, GL_FALSE, basis[0].data());
@@ -137,6 +286,12 @@ void Renderer::draw(const Scene &scene, const View &view, int width, int height)
     glBufferData(GL_ARRAY_BUFFER, sizeof(DrawVertex) * scene.vertices.size(), scene.vertices.data(),
                  GL_STREAM_DRAW);
     for (auto batch : scene.batches) {
+        if (batch.tint) {
+            // The canopy translates the previously drawn pixel through
+            // a guest lookup table. Snapshot it to avoid texture feedback.
+            glActiveTexture(GL_TEXTURE4);
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+        }
         GLenum primitive = batch.count == 1   ? GL_POINTS
                            : batch.count == 2 ? GL_LINES
                                               : GL_TRIANGLE_FAN;

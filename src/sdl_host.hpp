@@ -7,12 +7,15 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace fd {
 class Machine;
+class Drive;
 
 struct HostOptions {
     bool fullscreen = false, mute = false, square_pixels = false;
+    bool opengl = false, hidden = false;
     std::string joystick; // part of a name, "none", or empty for the default
 };
 
@@ -20,13 +23,15 @@ struct HostOptions {
 // interface, so another presentation can replace it.
 class SdlHost {
   public:
-    explicit SdlHost(const HostOptions &options);
+    SdlHost(const HostOptions &options, Machine &machine, const Drive &drive);
     ~SdlHost();
     SdlHost(const SdlHost &) = delete;
     SdlHost &operator=(const SdlHost &) = delete;
     bool poll(Machine &machine); // false when the user closed the window
 
     void present(Machine &machine);
+    std::vector<std::uint8_t> capture_png(Machine &machine);
+    unsigned native_frames() const;
     void play(std::span<const std::int16_t> audio);
 
   private:

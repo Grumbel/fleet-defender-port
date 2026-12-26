@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "sdl_host.hpp"
+#include "flight.hpp"
 #include "machine.hpp"
+#include "renderer.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
@@ -153,6 +155,10 @@ constexpr int sample_rate = 48000, frame_bytes = 4;
 struct SdlHost::Impl {
     SDL_Window *window = nullptr;
     SDL_Renderer *renderer = nullptr;
+    SDL_GLContext context = nullptr;
+    std::unique_ptr<Assets> assets;
+    std::unique_ptr<FlightCapture> capture;
+    std::unique_ptr<Renderer> gl;
     SDL_Texture *texture = nullptr;
     SDL_AudioStream *audio = nullptr;
     SDL_Joystick *joystick = nullptr;
@@ -160,6 +166,24 @@ struct SdlHost::Impl {
     std::set<std::uint16_t> held;
     int width = 0, height = 0;
     bool fullscreen = false, square = false;
+
+    Viewport viewport(int w, int h) const {
+        const double aspect = square ? 1.6 : 4.0 / 3;
+        int rw = std::min(w, int(std::round(h * aspect)));
+        int rh = std::min(h, int(std::round(w / aspect)));
+        return {(w - rw) / 2, (h - rh) / 2, rw, rh};
+    }
+
+    void draw_gl(Machine &machine) {
+        int w, h;
+        checked(SDL_GetWindowSizeInPixels(window, &w, &h));
+        if (w <= 0 || h <= 0)
+            return;
+        width = machine.width();
+        height = machine.height();
+        auto pixels = machine.pixels();
+        gl->present(capture->frame(), capture->palette(), pixels, width, height, viewport(w, h));
+    }
 
     void close_joystick() {
         SDL_CloseJoystick(joystick);
@@ -215,6 +239,9 @@ struct SdlHost::Impl {
     ~Impl() {
         close_joystick();
         SDL_DestroyAudioStream(audio);
+        gl.reset();
+        if (context)
+            SDL_GL_DestroyContext(context);
         SDL_DestroyTexture(texture);
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
@@ -222,25 +249,45 @@ struct SdlHost::Impl {
     }
 };
 
-SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
+SdlHost::SdlHost(const HostOptions &options, Machine &machine, const Drive &drive)
+    : impl_(std::make_unique<Impl>()) {
     // Leave SIGINT to the OS so that Ctrl-C works whatever the guest does.
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetAppMetadata("Fleet Defender Gold", nullptr, nullptr);
-    checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
+    if (options.hidden)
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    checked(SDL_Init(SDL_INIT_VIDEO | (options.hidden ? 0 : SDL_INIT_GAMEPAD)));
     impl_->square = options.square_pixels;
     impl_->joystick_name = options.joystick;
     impl_->fullscreen = options.fullscreen;
     int width = 960, height = options.square_pixels ? 600 : 720;
     SDL_Rect bounds;
-    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &bounds)) {
+    if (!options.hidden && SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &bounds)) {
         const double scale = std::min({1.0, double(bounds.w) / width, double(bounds.h) / height});
         width = int(width * scale);
         height = int(height * scale);
     }
-    checked(SDL_CreateWindowAndRenderer("Fleet Defender Gold", width, height,
-                                        SDL_WINDOW_RESIZABLE |
-                                            (options.fullscreen ? SDL_WINDOW_FULLSCREEN : 0),
-                                        &impl_->window, &impl_->renderer));
+    auto flags =
+        SDL_WINDOW_RESIZABLE | (options.fullscreen && !options.hidden ? SDL_WINDOW_FULLSCREEN : 0);
+    if (options.opengl) {
+        checked(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3));
+        checked(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3));
+        checked(SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE));
+        impl_->window =
+            SDL_CreateWindow("Fleet Defender Gold", width, height,
+                             flags | SDL_WINDOW_OPENGL | (options.hidden ? SDL_WINDOW_HIDDEN : 0));
+        checked(impl_->window);
+        impl_->context = SDL_GL_CreateContext(impl_->window);
+        checked(impl_->context);
+        impl_->assets = std::make_unique<Assets>(drive);
+        impl_->capture = std::make_unique<FlightCapture>(machine, *impl_->assets);
+        impl_->gl = std::make_unique<Renderer>(impl_->assets->textures);
+    } else {
+        checked(SDL_CreateWindowAndRenderer("Fleet Defender Gold", width, height, flags,
+                                            &impl_->window, &impl_->renderer));
+    }
+    if (options.hidden)
+        return;
     SDL_HideCursor();
     if (options.mute)
         return;
@@ -296,12 +343,23 @@ bool SdlHost::poll(Machine &machine) {
         case SDL_EVENT_MOUSE_BUTTON_UP: {
             if (!s.width)
                 break;
-            SDL_ConvertEventToRenderCoordinates(s.renderer, &event);
             const bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
+            if (s.renderer)
+                SDL_ConvertEventToRenderCoordinates(s.renderer, &event);
+            float x = motion ? event.motion.x : event.button.x;
+            float y = motion ? event.motion.y : event.button.y;
             int w = 0, h = 0;
-            SDL_GetRenderLogicalPresentation(s.renderer, &w, &h, nullptr);
-            machine.move_mouse((motion ? event.motion.x : event.button.x) / std::max(w, 1),
-                               (motion ? event.motion.y : event.button.y) / std::max(h, 1));
+            if (s.renderer)
+                SDL_GetRenderLogicalPresentation(s.renderer, &w, &h, nullptr);
+            else {
+                SDL_GetWindowSize(s.window, &w, &h);
+                auto region = s.viewport(w, h);
+                x -= region.x;
+                y -= h - region.height - region.y;
+                w = region.width;
+                h = region.height;
+            }
+            machine.move_mouse(x / std::max(w, 1), y / std::max(h, 1));
             if (!motion && event.button.button <= 3) {
                 constexpr unsigned index[]{0, 0, 2, 1};
                 machine.mouse_button(index[event.button.button], event.button.down);
@@ -327,8 +385,23 @@ void SdlHost::play(std::span<const std::int16_t> audio) {
         impl_->play(audio);
 }
 
+unsigned SdlHost::native_frames() const { return impl_->capture ? impl_->capture->frames() : 0; }
+
+std::vector<std::uint8_t> SdlHost::capture_png(Machine &machine) {
+    auto &s = *impl_;
+    s.draw_gl(machine);
+    int w, h;
+    checked(SDL_GetWindowSizeInPixels(s.window, &w, &h));
+    return read_frame_png(w, h);
+}
+
 void SdlHost::present(Machine &machine) {
     auto &s = *impl_;
+    if (s.gl) {
+        s.draw_gl(machine);
+        checked(SDL_GL_SwapWindow(s.window));
+        return;
+    }
     const auto image = machine.pixels();
     if (!s.texture || s.width != machine.width() || s.height != machine.height()) {
         SDL_DestroyTexture(s.texture);

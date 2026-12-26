@@ -11,8 +11,11 @@ namespace fd {
 Assets::Assets(const Drive &drive) {
     for (auto &file : drive.list("*.3DZ")) {
         try {
-            auto &model =
-                models.emplace(file.name, decode_3dz(drive.load(file.name))).first->second;
+            auto bytes = drive.load(file.name);
+            auto &model = models.emplace(file.name, decode_3dz(bytes)).first->second;
+            std::array<std::uint8_t, header_size> header;
+            std::copy_n(bytes.begin(), header.size(), header.begin());
+            images.emplace(header, Image{file.name, std::move(bytes)});
             if (!model.texture.empty() && !pages.contains(model.texture)) {
                 pages.emplace(model.texture, textures.size());
                 textures.push_back(decode_pcx(drive.load(model.texture)));
@@ -23,6 +26,33 @@ Assets::Assets(const Drive &drive) {
     }
     if (models.empty() || textures.empty())
         throw std::runtime_error("missing models or textures in F14GOLD");
+}
+
+void Scene::append(const Command &cmd, std::span<const Vec3> positions, unsigned page,
+                   bool textured, bool masked, std::optional<std::uint16_t> colors) {
+    if (cmd.op == Op::masked && (!textured || !masked))
+        return;
+    float mode = 0, bias = cmd.bias;
+    auto color = cmd.color;
+    if (textured && cmd.op >= Op::textured)
+        mode = cmd.op == Op::masked ? 2 : 1;
+    else if (colors && cmd.op != Op::shaded) {
+        color = std::uint8_t(*colors);
+        auto high = *colors >> 8;
+        if (high == 0xfa)
+            mode = -1; // translate the pixel already under the polygon
+        else if (high != 0xff && high != color) {
+            mode = -2; // alternating pair
+            bias = high;
+        }
+    }
+    batches.push_back({unsigned(vertices.size()), unsigned(cmd.corners.size()), mode == -1});
+    for (auto &corner : cmd.corners) {
+        auto index = cmd.op == Op::shaded ? corner.color : color;
+        vertices.push_back({positions[corner.vertex],
+                            {float(corner.u), float(corner.v), float(index)},
+                            {float(page), bias, mode}});
+    }
 }
 
 void Assets::describe() const {
@@ -114,6 +144,10 @@ struct Builder {
                 v[k] += origin[k];
             positions.push_back(v);
         }
+        auto scaled = positions;
+        for (auto &point : scaled)
+            for (float &value : point)
+                value /= radius;
         for (auto id : model.draw_order(viewpoints(model, eye, state))) {
             for (auto &cmd : model.nodes[id].commands) {
                 if (!cmd.enabled(state))
@@ -124,22 +158,7 @@ struct Builder {
                                positions[cmd.corners[0].vertex], {}, false);
                     continue;
                 }
-                if (cmd.op == Op::masked && !view.textured)
-                    continue;
-                float mode = 0;
-                if (view.textured && cmd.op >= Op::textured)
-                    mode = cmd.op == Op::masked ? 2 : 1;
-                scene.batches.push_back(
-                    {unsigned(scene.vertices.size()), unsigned(cmd.corners.size())});
-                for (auto &corner : cmd.corners) {
-                    auto v = positions[corner.vertex];
-                    for (auto &x : v)
-                        x /= radius;
-                    auto index = cmd.op == Op::shaded ? corner.color : cmd.color;
-                    scene.vertices.push_back({v,
-                                              {float(corner.u), float(corner.v), float(index)},
-                                              {float(page), float(cmd.bias), mode}});
-                }
+                scene.append(cmd, scaled, page, view.textured);
             }
         }
     }

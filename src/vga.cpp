@@ -339,14 +339,19 @@ unsigned Vga::dac_index(unsigned color) const {
     return index | (attr_[0x14] & 12) << 4;
 }
 
+std::array<std::uint32_t, 256> Vga::palette() const {
+    std::array<std::uint32_t, 256> palette;
+    for (unsigned i = 0; i < 256; ++i)
+        palette[i] = rgb(dac_index(i));
+    return palette;
+}
+
 std::vector<std::uint32_t> Vga::pixels(std::span<const std::uint8_t> text) const {
     if (text.size() < 32768)
         throw std::runtime_error("text memory is 32K");
     const unsigned w = width(), h = height();
     std::vector<std::uint32_t> out(std::size_t(w) * h);
-    std::array<std::uint32_t, 256> palette;
-    for (unsigned i = 0; i < 256; ++i)
-        palette[i] = rgb(dac_index(i));
+    const auto palette = this->palette();
     const unsigned start = (unsigned(crtc_[0x0c]) << 8) | crtc_[0x0d];
     if (text_mode()) {
         const unsigned cols = columns();

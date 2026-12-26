@@ -44,13 +44,43 @@ window, input and audio. No external DOSBox installation is needed.
 `F14.COM` starts in `C:\F14GOLD`, with the CD mounted read-only as
 `D:` (label `FD`). It calls `PLAYFLC.EXE` for the movie, `F.EXE` for
 the menus and `F14.EXE` for the simulator. The original software
-renderer draws the flight. The standalone viewer uses native OpenGL.
+renderer supplies the default display. OpenGL is available for external
+flight views and in a standalone model viewer.
 
 The tested path on x86-64 Linux covers the intro, menus, Scramble,
 cockpit and view changes. Campaigns, full missions and physical joystick
 calibration remain unverified. Sound support targets the Steam edition's
 AdLib and 8-bit Sound Blaster driver. The Windows multimedia extras are
 outside this runtime.
+
+## Fly with OpenGL models
+
+Start the experimental OpenGL 3.3 renderer, select Scramble (**S**) and
+Take Off (**T**), then press **F5** for the external chase camera.
+**F1** returns to the cockpit.
+
+```sh
+nix run . -- --opengl --skip-intro
+```
+
+The simulator supplies the camera, poses, loadout, draw order and palette
+for each frame. OpenGL draws the 3DZ models at window resolution in
+supported 320×170 views. The original software renderer still runs and
+supplies the scenery, instruments, status bar and other views. This mode
+targets visual detail. It still pays the CPU cost of the DOS renderer.
+
+To reproduce the chase view without a visible window, run
+
+```sh
+nix run . -- --opengl --headless --skip-intro --state-dir "$(mktemp -d)" \
+  --key 1600:s --key 2800:t --key 11900:f5 \
+  --screenshot 13000:/tmp/f14-chase.png --run-ms 13000
+```
+
+With `--opengl`, screenshots capture the presented framebuffer, 960×720
+by default in headless mode. Omit `--opengl` and change the output path
+to compare against the original 320×200 VGA frame. Headless OpenGL
+requires SDL's offscreen driver and a working EGL implementation.
 
 ## Inspect models in OpenGL
 
@@ -94,7 +124,8 @@ ctest --test-dir build --output-on-failure
 
 The flight test uses a temporary state directory. It checks audio,
 clicks Scramble, takes off, changes views and compares native surface
-ordering with the simulator in F5. The asset test builds a draw list for
+ordering, transforms and projection with the simulator in F5. It also
+checks the return to the cockpit. The asset test builds a draw list for
 every model. To inspect the VGA output of a similar flight, capture a
 frame after 12 emulated seconds.
 

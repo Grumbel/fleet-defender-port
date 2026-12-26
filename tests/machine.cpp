@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "machine.hpp"
-#include "draw_order.hpp"
+#include "flight.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -140,10 +140,23 @@ void test_steam(const fs::path &game) {
     key("f2");
     run(1800);
     require(green() < 500, "view did not change");
-    DrawOrderProbe probe(machine, drive);
+    Assets assets(drive);
+    FlightCapture probe(machine, assets, true);
     key("f5");
     run(900);
-    probe.verify();
+    auto frame = probe.frame();
+    require(frame && probe.frames() > 1, "no live F5 frames");
+    std::cerr << frame->objects << " draws, " << frame->verified_vertices << " vertices verified\n";
+    require(frame->verified_vertices > 200, "too few projected vertices");
+    for (auto name : {"F14R09C.3DZ", "F14L09C.3DZ", "F14MNS1H.3DZ", "F14MPS1H.3DZ", "F14LT103.3DZ",
+                      "F14RT103.3DZ", "SDWNDR3.3DZ", "SPARROW3.3DZ", "FUELTANK.3DZ"})
+        require(frame->models.contains(name), name);
+    require(frame->background.size() == 320 * 170 && frame->after.size() == 320 * 170 &&
+                frame->after != frame->background,
+            "missing model coverage");
+    key("f1");
+    run(900);
+    require(!probe.frame(), "stale model capture in cockpit");
 }
 } // namespace
 

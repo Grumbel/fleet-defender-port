@@ -52,6 +52,7 @@ class Vga {
     std::array<std::uint8_t, 3> dac(std::uint8_t index) const { return dac_[index]; }
     // Of the DAC's colors, the one a pixel of this value shows.
     unsigned dac_index(unsigned color) const;
+    std::array<std::uint32_t, 256> palette() const;
     void cga_color(std::uint8_t value) { cga_color_ = value; }
     std::uint8_t cga_color() const { return cga_color_; }
     void glyph(unsigned character, std::span<const std::uint8_t, 8> rows);

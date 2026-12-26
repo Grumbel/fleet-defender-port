@@ -140,17 +140,79 @@ before negation. On the front visit child 1, emit the node, then visit
 child 0. On the back visit child 0, emit only if two-sided, then visit
 child 1. This ordering also handles attached objects and coplanar details.
 
-The optional Steam test in [draw_order.hpp](../tests/draw_order.hpp)
-observes 0x60eb in F5, matches the entire EMS image against the disk file,
-and compares the native traversal with the guest list including its
-terminator for all four sections, both markings, Sidewinder, Sparrow and
-fuel tank. It supplies guest eye positions. Projection, lighting, texture
-sampling and pixel coverage need separate comparisons.
+## Live external views
 
-For live OpenGL rendering the next useful capture is the object array,
-state, transforms and projection for a whole frame. Preserve submission
-order across objects and separate the terrain, 3D scene, cockpit and HUD
-passes. Check against VGA captures before replacing any guest draw calls.
+[FlightCapture](../src/flight.cpp) observes four points in F14.EXE when
+`--opengl` is active. The hooks read the guest without changing its code,
+its model buffers or its VGA output. They require the Steam load address
+and check the draw and presentation code signatures. An unsupported
+viewport or an unrecognized draw falls back to VGA.
+
+| Linear address | Capture event |
+| --- | --- |
+| d5ec | Start a new view. DS:[1c84] and DS:[1c86] give its width and height |
+| 60eb | Match the resident model, capture its current instance and check its traversal |
+| 61b1 | Complete a model, including its nested calls, before its vertex cache is released |
+| 1e2cb | Publish the completed frame after the simulator copies the view to VGA |
+
+The host matches the entire model image in EMS against candidate disk
+files with the same 22-byte header. Runtime handles vary with load order.
+For every object the host reads the state words, local viewpoints and
+combined camera matrices. The slot of a nested call follows from the
+difference between child and parent object pointers divided by 24. When
+the parent returns, the native traversal inserts each child at its op 2
+command. This preserves the order of the body, stores and markings even
+when some slots are empty.
+
+### Projection and comparison
+
+The matrix at context +52 points to signed Q14 columns spaced six
+bytes apart. Translation at +16 contains three signed 32-bit values per
+group in the same fixed-point units. The vertical scale is already in
+the matrix. The clip rectangle starts at DS:[010a]. The projection at
+0x6c2f divides camera x and y by the arithmetic shift of z by eight bits,
+then adds the center at DS:[011a] and DS:[011c]. The near threshold is
+the signed doubleword at DS:[0046]. In the observed chase view the center
+is (160, 85) and the near threshold is eight model units.
+
+The optional Steam test in [machine.cpp](../tests/machine.cpp) compares
+native tree order with the guest list including its terminator. At the
+end of each draw it checks camera coordinates in the 32-byte vertex
+cache entries with flag 0x40. For flag 0x1000 it also verifies the
+integer projections at +0c and +10. An F5 sample had 18 draws covering
+nine distinct files and 599 projected vertices. The GPU uses continuous
+homogeneous projection to retain detail at higher resolutions.
+
+### Compositing and color
+
+The offscreen page segment is DS:[1ea0]. DS:[c978] holds the far pointer
+to the active model destination. The host saves the 320×170 scenery
+before the first top-level object and tracks changes to the page
+between objects. Pixels that changed after the final model stay on top,
+as does the 30-line status strip. This comparison uses displayed colors,
+so a later write of the same color cannot be distinguished. Interleaved
+software effects may also have different occlusion at model edges.
+
+The GPU draws models in submission order into an RG8 texture with a
+palette index and coverage channel. This pass uses the guest sorting
+trees without a depth test. The final pass applies the live VGA palette.
+The indexed layer can be reused between simulator frames while the
+host updates the screen and palette.
+
+* DS:[2b3a] points to the color words for flat fills, points, lines and
+  texture fallback. High byte 0xff selects a solid color. The span loop
+  at 0x7280 alternates a pair of indices for patterned fills.
+* High byte 0xfa invokes the destination translation loop at 0x7176.
+  The canopy uses this to tint what has already been drawn. The OpenGL
+  pass snapshots the underlying indices and uses the table referenced
+  by DS:[0284].
+* DS:[007e] and DS:[0080] govern texturing and masked details. OpenGL
+  uses the original PCX texel indices and the dynamic palette.
+
+The live path still runs both rasterizers. Software terrain, cockpit
+graphics and HUD composition remain separate work. The next terrain
+trace should relate the WLD bank reads to the scenery page just before
+the first model draw.
 
 ## OpenGL reference viewer
 

@@ -37,8 +37,9 @@ unsigned number(std::string_view text) {
     return value;
 }
 
-void screenshot(Machine &machine, const fs::path &path) {
-    auto png = encode_png(machine.width(), machine.height(), machine.pixels());
+void screenshot(Machine &machine, const fs::path &path, SdlHost *gl) {
+    auto png = gl ? gl->capture_png(machine)
+                  : encode_png(machine.width(), machine.height(), machine.pixels());
     std::ofstream file(path, std::ios::binary);
     file.write(reinterpret_cast<const char *>(png.data()), png.size());
     file.close();
@@ -52,16 +53,17 @@ Run Fleet Defender Gold from the directory containing F14GOLD and CD.
 The default is ~/games/SteamLibrary/steamapps/common/Fleet Defender
 
   --skip-intro         skip the opening movie
+  --opengl             render external-view 3DZ models in OpenGL (experimental)
   --fullscreen         start fullscreen (Alt+Enter toggles)
   --square-pixels      show the original 320x200 pixels without 4:3 correction
   --joystick NAME      use a matching joystick or "none"
   --mute               disable audio output
   --state-dir DIR      store writes here (default $XDG_STATE_HOME/fleet-defender-port)
   --cycles N           approximate instructions per millisecond (default 18000)
-  --headless           run without SDL, as fast as possible with a fixed clock
+  --headless           run without a visible window, as fast as possible with a fixed clock
   --run-ms N           stop after N emulated milliseconds
   --key MS:KEY         press a key at MS for 100 milliseconds
-  --screenshot MS:PNG  save the VGA display at MS
+  --screenshot MS:PNG  save VGA or the --opengl framebuffer at MS
   --trace              log DOS calls
   --help               show this help
 )";
@@ -93,6 +95,8 @@ int main(int argc, char **argv) try {
             headless = true;
         else if (arg == "--skip-intro")
             skip = true;
+        else if (arg == "--opengl")
+            options.opengl = true;
         else if (arg == "--fullscreen")
             options.fullscreen = true;
         else if (arg == "--square-pixels")
@@ -144,8 +148,9 @@ int main(int argc, char **argv) try {
         machine.skip_program(drive.resolve("PLAYFLC.EXE"), 0);
     machine.start("F14.COM", "");
     std::unique_ptr<SdlHost> host;
-    if (!headless)
-        host = std::make_unique<SdlHost>(options);
+    options.hidden = headless;
+    if (!headless || options.opengl)
+        host = std::make_unique<SdlHost>(options, machine, drive);
 
     using Clock = std::chrono::steady_clock;
     auto deadline = Clock::now();
@@ -156,9 +161,9 @@ int main(int argc, char **argv) try {
             if (e.key)
                 machine.key(e.key, e.down);
             else
-                screenshot(machine, e.path);
+                screenshot(machine, e.path, options.opengl ? host.get() : nullptr);
         }
-        if ((limit && time >= limit) || (host && !host->poll(machine)))
+        if ((limit && time >= limit) || (!headless && !host->poll(machine)))
             break;
         auto target = time + Vga::frame_us;
         if (limit)
@@ -167,7 +172,7 @@ int main(int argc, char **argv) try {
             target = std::min(target, events.begin()->first);
         machine.run_until(target);
         auto audio = machine.take_audio();
-        if (host) {
+        if (!headless) {
             host->play(audio);
             host->present(machine);
             deadline += std::chrono::microseconds(target - time);
@@ -179,6 +184,8 @@ int main(int argc, char **argv) try {
     if (headless || config.trace)
         std::cerr << machine.now_us() / 1000 << " ms, mode " << std::hex << machine.video_mode()
                   << ", " << machine.describe_cpu() << '\n';
+    if (options.opengl && (headless || config.trace))
+        std::cerr << std::dec << host->native_frames() << " native model frames captured\n";
     return machine.exit_code();
 } catch (const std::exception &error) {
     std::cerr << "fleet-defender-port: " << error.what() << '\n';

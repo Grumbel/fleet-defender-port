@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "png.hpp"
 #include "renderer.hpp"
 #include <SDL3/SDL.h>
-#define GL_GLEXT_PROTOTYPES
-#include <GL/glcorearb.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -16,14 +13,7 @@
 using namespace fd;
 namespace {
 void screenshot(const std::string &filename, int width, int height) {
-    std::vector<std::uint32_t> pixels(width * height);
-    glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data());
-    if (glGetError() != GL_NO_ERROR)
-        throw std::runtime_error("OpenGL screenshot readback failed");
-    for (int y = 0; y < height / 2; ++y)
-        std::swap_ranges(pixels.begin() + y * width, pixels.begin() + (y + 1) * width,
-                         pixels.begin() + (height - 1 - y) * width);
-    auto bytes = encode_png(width, height, pixels);
+    auto bytes = read_frame_png(width, height);
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.open(filename, std::ios::binary);

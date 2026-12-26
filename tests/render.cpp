@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "flight.hpp"
 #include "renderer.hpp"
 #include <SDL3/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/glcorearb.h>
+#include <algorithm>
 #include <iostream>
 
 using namespace fd;
@@ -33,6 +35,56 @@ void check_pixels() {
     if (pixel[0] != 255 || pixel[1] != 0 || pixel[2] != 255 || glGetError() != GL_NO_ERROR)
         throw std::runtime_error("indexed texture, bias or mask mismatch");
 }
+void check_composition() {
+    // At 64x64, the center of the triangle lies over the model layer.
+    // The top corners are scenery and the bottom strip is untouched VGA.
+    Renderer renderer({});
+    FlightFrame frame;
+    frame.serial = 1;
+    frame.near_plane = 1;
+    frame.background.assign(320 * 170, 2);
+    frame.after.assign(320 * 170, 1);
+    std::array<std::uint32_t, 256> palette{};
+    palette[1] = 0xffcc0000;
+    palette[2] = 0xff00cc00;
+    palette[3] = 0xff0000cc;
+    palette[4] = 0xffcccc00;
+    frame.tint[3] = 4;
+
+    std::array<Vec3, 3> triangle{Vec3{-2, -2, 2}, Vec3{2, -2, 2}, Vec3{0, 2, 2}};
+    Command cmd{};
+    cmd.op = Op::flat;
+    cmd.corners = {{0}, {1}, {2}};
+    frame.scene.append(cmd, triangle, 0, false, false, 0x0303);
+    auto draw = [&](const FlightFrame *input) {
+        std::vector<std::uint32_t> vga(320 * 200, palette[1]);
+        renderer.present(input, palette, vga, 320, 200, {0, 0, 64, 64});
+    };
+    auto expect = [](int x, int y, std::uint32_t rgb) {
+        std::uint32_t pixel = 0;
+        glReadPixels(x, y, 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, &pixel);
+        if (pixel != rgb || glGetError() != GL_NO_ERROR)
+            throw std::runtime_error("incorrect OpenGL flight composite");
+    };
+    draw(&frame);
+    expect(32, 32, palette[3]);
+    expect(1, 63, palette[2]);
+    expect(32, 1, palette[1]);
+    // A cached model layer must still respond to live palette updates.
+    palette[3] = 0xffcc00cc;
+    draw(&frame);
+    expect(32, 32, palette[3]);
+    ++frame.serial;
+    frame.scene.append(cmd, triangle, 0, false, false, 0xfa00);
+    draw(&frame);
+    expect(32, 32, palette[4]);
+    // A later HUD draw overwrites the original model and must win.
+    std::ranges::fill(frame.after, 2);
+    draw(&frame);
+    expect(32, 32, palette[1]);
+    draw(nullptr);
+    expect(1, 63, palette[1]);
+}
 } // namespace
 
 int main() try {
@@ -48,6 +100,7 @@ int main() try {
     if (!context)
         throw std::runtime_error(SDL_GetError());
     check_pixels();
+    check_composition();
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
