@@ -38,18 +38,29 @@ The DOS reads split the 13 large banks into 32 KiB transfers.
 | Offset | Bytes (decimal) | Observations |
 | --- | ---: | --- |
 | 00000 | 768 | 256 RGB triples in VGA DAC range 0–63 |
-| 00300 | 65536 | First map, varies by theatre |
-| 10300 | 65536 | Second map, many 0xff entries |
+| 00300 | 65536 | 256×256 unsigned elevation samples |
+| 10300 | 65536 | 256×256 base tile IDs, 0xff skips land |
 | 20300 | 65536 | Third bank, shared by some theatres |
-| 30300 | 655360 | Ten banks of apparent indexed terrain art |
+| 30300 | 655360 | Ten indexed 256×256 terrain pages |
 | d0300 | 9216 | 1,536 triples of signed words, likely model index and two local coordinates |
 | d2700 | 400 | Small tables, meaning unresolved |
 | d2890 | 640 | 32 slots of 20 bytes for model filenames |
 
 The first word of each triple is -1 or 0–15, consistent with the named
 slots for buildings, runway pieces, SAMs and the tower. The other words
-are within 0–127. Trace terrain sampling and placement before assigning
-map axes, elevation units, tile dimensions or a grouping to the triples.
+are within 0–127. The grouping and placement rules remain unresolved.
+
+In Scramble the game copies the 13 banks verbatim into expanded memory.
+At linear 089c7 the simulator builds a 16×16 grid of 34-byte records
+around the cell in DS:[c61c] and DS:[c976]. Each coordinate wraps at
+256 and the map offset is y × 256 + x. The first word of each record
+is eight times the elevation byte. Adjacent samples are 1,024 units
+apart. At 08afc the game reads the second bank and prepares tile
+records in the upper half of the same scratch segment. Each base ID
+0–79 selects bank 3 + floor(ID / 16). The low four bits select a
+64×64 square in row-major order. Index zero exposes the sea below.
+The [viewer](../src/viewer.cpp) uses this base grid independently of
+the game. It omits the close-range subdivisions and object placements.
 
 ## 3DZ layout
 

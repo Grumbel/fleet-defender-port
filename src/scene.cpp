@@ -26,6 +26,17 @@ Assets::Assets(const Drive &drive) {
     }
     if (models.empty() || textures.empty())
         throw std::runtime_error("missing models or textures in F14GOLD");
+    cloud_page = textures.size();
+    textures.push_back(decode_pcx(drive.load("CLDWTR5.PCX")));
+    if (textures.back().height != 256)
+        throw std::runtime_error("expected a 256x256 cloud and water page");
+    for (auto &file : drive.list("*.WLD")) {
+        try {
+            worlds.emplace(file.name, decode_world(drive.load(file.name), textures));
+        } catch (const std::exception &error) {
+            throw std::runtime_error(file.name + ": " + error.what());
+        }
+    }
 }
 
 void Scene::append(const Command &cmd, std::span<const Vec3> positions, unsigned page,
@@ -65,8 +76,10 @@ void Assets::describe() const {
             for (auto &cmd : node.commands)
                 ++counts[unsigned(cmd.op)];
     }
-    std::cout << models.size() << " models, " << textures.size() << " textures, " << vertices
+    std::cout << models.size() << " models, " << pages.size() << " model textures, " << vertices
               << " vertices, " << nodes << " nodes\n";
+    std::cout << worlds.size() << " worlds, " << worlds.size() * World::atlas_count
+              << " terrain pages, 1 cloud and water page\n";
     for (unsigned i = 0; i < counts.size(); ++i)
         std::cout << "op " << i << "  " << counts[i] << '\n';
 }
@@ -164,6 +177,40 @@ struct Builder {
     }
 };
 } // namespace
+
+// Show the base mesh at the game's horizontal and vertical scales. A
+// solid sea lies under coastal tiles with transparent texels.
+Scene survey(const World &world, int x, int y, bool textured) {
+    Scene scene;
+    constexpr int half = 8;
+    auto vertex = [&](int i, int j, int h) -> Vec3 {
+        return {float(i) / 11, h / (1024.f * 11), float(j) / 11};
+    };
+    for (int j = -half; j < half; ++j)
+        for (int i = -half; i < half; ++i) {
+            auto id = world.tile(x + i, y + j);
+            int u = (id % 4) * 64, v = ((id / 4) % 4) * 64;
+            std::array<Vec3, 4> points;
+            for (int k = 0; k < 4; ++k) {
+                int a = i + (k == 1 || k == 2), b = j + (k >= 2);
+                points[k] = vertex(a, b, world.height(x + a, y + b));
+            }
+            Command cmd{};
+            cmd.corners = {{0, 0, std::uint8_t(u), std::uint8_t(v)},
+                           {1, 0, std::uint8_t(u + 63), std::uint8_t(v)},
+                           {2, 0, std::uint8_t(u + 63), std::uint8_t(v + 63)},
+                           {3, 0, std::uint8_t(u), std::uint8_t(v + 63)}};
+            cmd.op = Op::flat;
+            cmd.color = 250;
+            scene.append(cmd, points, world.first_page, false);
+            if (id != 255) {
+                cmd.op = textured ? Op::masked : Op::flat;
+                cmd.color = 107;
+                scene.append(cmd, points, world.first_page + id / 16, textured);
+            }
+        }
+    return scene;
+}
 
 Scene make_scene(const Assets &assets, const std::string &name, const View &view) {
     if (name == "F14") {

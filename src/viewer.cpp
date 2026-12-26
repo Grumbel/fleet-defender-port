@@ -24,15 +24,37 @@ void screenshot(const std::string &filename, int width, int height) {
 void run(SDL_Window *window, const Assets &assets, std::string name, const std::string &output) {
     Renderer renderer(assets.textures);
     View view;
-    std::vector<std::string> names{"F14"};
-    for (auto &[key, model] : assets.models)
-        names.push_back(key);
+    bool terrain = assets.worlds.contains(name);
+    std::vector<std::string> names;
+    int x = 0, y = 0;
+    auto reset = [&] {
+        view = {};
+        if (terrain) {
+            view.heading = 0;
+            view.elevation = 0.85f;
+            auto &heights = assets.worlds.at(name).elevation;
+            auto peak = std::ranges::max_element(heights) - heights.begin();
+            x = peak % World::side;
+            y = peak / World::side;
+        }
+    };
+    if (terrain) {
+        for (auto &[key, world] : assets.worlds)
+            names.push_back(key);
+    } else {
+        names.push_back("F14");
+        for (auto &[key, model] : assets.models)
+            names.push_back(key);
+    }
+    reset();
     for (;;) {
         int w, h;
         if (!SDL_GetWindowSizeInPixels(window, &w, &h))
             throw std::runtime_error(SDL_GetError());
         if (w > 0 && h > 0) {
-            renderer.draw(make_scene(assets, name, view), view, w, h);
+            auto scene = terrain ? survey(assets.worlds.at(name), x, y, view.textured)
+                                 : make_scene(assets, name, view);
+            renderer.draw(scene, view, w, h);
             if (!output.empty()) {
                 screenshot(output, w, h);
                 return;
@@ -43,6 +65,9 @@ void run(SDL_Window *window, const Assets &assets, std::string name, const std::
         std::string title =
             "Fleet Defender | " + name +
             " | drag to orbit, wheel to zoom, arrows to browse, T texture, W wireframe";
+        if (terrain)
+            title = name + " (" + std::to_string(x) + ", " + std::to_string(y) +
+                    ") | WASD move, arrows change world, drag to orbit, wheel to zoom";
         SDL_SetWindowTitle(window, title.c_str());
         SDL_Event event;
         if (!SDL_WaitEvent(&event))
@@ -59,14 +84,29 @@ void run(SDL_Window *window, const Assets &assets, std::string name, const std::
                 view.zoom = std::clamp(view.zoom * std::pow(1.12f, event.wheel.y), 0.05f, 40.f);
             if (event.type == SDL_EVENT_KEY_DOWN) {
                 auto selected = std::ranges::find(names, name) - names.begin();
+                if (terrain) {
+                    int dx = (event.key.key == SDLK_D) - (event.key.key == SDLK_A);
+                    int dy = (event.key.key == SDLK_S) - (event.key.key == SDLK_W);
+                    x = std::uint8_t(x + dx);
+                    y = std::uint8_t(y + dy);
+                    if (dx || dy)
+                        continue;
+                }
                 switch (event.key.key) {
+                case SDLK_F:
+                    view.wireframe = !view.wireframe;
+                    break;
                 case SDLK_ESCAPE:
                     return;
                 case SDLK_LEFT:
                     name = names[(selected + names.size() - 1) % names.size()];
+                    if (terrain)
+                        reset();
                     break;
                 case SDLK_RIGHT:
                     name = names[(selected + 1) % names.size()];
+                    if (terrain)
+                        reset();
                     break;
                 case SDLK_T:
                     view.textured = !view.textured;
@@ -78,7 +118,7 @@ void run(SDL_Window *window, const Assets &assets, std::string name, const std::
                     view.sweep = view.sweep == 0 ? 48 : 0;
                     break;
                 case SDLK_R:
-                    view = {};
+                    reset();
                     break;
                 }
             }
@@ -90,20 +130,22 @@ void run(SDL_Window *window, const Assets &assets, std::string name, const std::
 int main(int argc, char **argv) try {
     std::filesystem::path game;
     std::string name = "F14", output;
-    bool list = false, check = false;
+    bool list = false, check = false, terrain = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--help") {
-            std::cout << "Usage: fleet-defender-viewer [--model NAME] [--screenshot FILE] [--list "
+            std::cout << "Usage: fleet-defender-viewer [--model NAME | --world NAME] [--screenshot "
+                         "FILE] [--list "
                          "| --check] [GAME_DIR]\n";
             return 0;
         } else if (arg == "--list")
             list = true;
         else if (arg == "--check")
             check = true;
-        else if (arg == "--model" && i + 1 < argc)
+        else if ((arg == "--model" || arg == "--world") && i + 1 < argc) {
+            terrain = arg == "--world";
             name = argv[++i];
-        else if (arg == "--screenshot" && i + 1 < argc)
+        } else if (arg == "--screenshot" && i + 1 < argc)
             output = argv[++i];
         else if (arg.starts_with("-") || !game.empty())
             throw std::runtime_error("unexpected argument " + arg);
@@ -123,6 +165,8 @@ int main(int argc, char **argv) try {
         for (auto &[key, m] : assets.models)
             std::cout << key << '\t' << m.vertices.size() << '\t' << m.nodes.size() << '\t'
                       << m.joints.size() << '\t' << m.texture << '\n';
+        for (auto &[key, world] : assets.worlds)
+            std::cout << key << '\n';
         return 0;
     }
     if (check) {
@@ -130,11 +174,18 @@ int main(int argc, char **argv) try {
         for (auto &[key, m] : assets.models)
             make_scene(assets, key, {});
         make_scene(assets, "F14", {.sweep = 48});
+        for (auto &[key, world] : assets.worlds)
+            survey(world, 128, 128, true);
         return 0;
     }
     for (char &c : name)
         c = char(std::toupper(static_cast<unsigned char>(c)));
-    if (name != "F14") {
+    if (terrain) {
+        if (!name.ends_with(".WLD"))
+            name += ".WLD";
+        if (!assets.worlds.contains(name))
+            throw std::runtime_error("unknown world " + name);
+    } else if (name != "F14") {
         if (!name.ends_with(".3DZ"))
             name += ".3DZ";
         if (!assets.models.contains(name))

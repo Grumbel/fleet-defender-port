@@ -4,6 +4,7 @@
 #pragma once
 #include "drive.hpp"
 #include "model.hpp"
+#include "world.hpp"
 #include <map>
 #include <optional>
 
@@ -20,6 +21,8 @@ struct Assets {
     std::map<std::string, Model> models;
     std::map<std::string, unsigned> pages;
     std::vector<Texture> textures;
+    unsigned cloud_page;
+    std::map<std::string, World> worlds;
     explicit Assets(const Drive &drive);
     void describe() const;
 };
@@ -45,5 +48,6 @@ struct View {
     bool textured = true, wireframe = false;
     std::array<Vec3, 3> basis() const;
 };
+Scene survey(const World &world, int x, int y, bool textured);
 Scene make_scene(const Assets &assets, const std::string &name, const View &view);
 } // namespace fd

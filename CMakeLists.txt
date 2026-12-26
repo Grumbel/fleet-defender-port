@@ -18,7 +18,7 @@ pkg_check_modules(UNICORN REQUIRED IMPORTED_TARGET unicorn)
 find_package(SDL3 REQUIRED CONFIG)
 find_package(OpenGL REQUIRED)
 
-add_library(models STATIC src/model.cpp)
+add_library(models STATIC src/model.cpp src/world.cpp)
 target_include_directories(models PUBLIC src)
 target_compile_options(models PRIVATE -Wall -Wextra)
 

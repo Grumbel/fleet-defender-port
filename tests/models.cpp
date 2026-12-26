@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "model.hpp"
+#include "world.hpp"
 #include <iostream>
 #include <stdexcept>
 
@@ -58,6 +59,30 @@ void model_test() {
     require(m.draw_order(eye, 2) == Order{1, 2}, "scaled plane distance");
 }
 
+void world_test() {
+    std::vector<std::uint8_t> data(862992);
+    data[2] = 63;
+    data[768 + 255] = 17;
+    data[768 + 65536 + 256] = 79;
+    data[768 + 65536] = 255;
+    data[768 + 12 * 65536] = 42;
+    std::vector<Texture> pages(1);
+    auto decode = [&](auto bytes) { return decode_world(bytes, pages); };
+    auto world = decode(data);
+    require(world.height(-1, 256) == 136 && world.tile(256, 1) == 79 && world.tile(0, 0) == 255,
+            "WLD map layout and wrap");
+    require(world.first_page == 1 && pages.size() == 11 && pages.back().indices[0] == 42 &&
+                pages.front().indices.empty() && pages[1].palette[2] == 255,
+            "WLD atlas offsets and DAC conversion");
+    reject(decode, std::span(data).first(data.size() - 1));
+    data[768 + 65536] = 80;
+    reject(decode, data);
+    data[768 + 65536] = 0;
+    data[0] = 64;
+    reject(decode, data);
+    require(pages.size() == 11, "malformed world added texture pages");
+}
+
 void texture_test() {
     std::vector<std::uint8_t> data(128);
     data[0] = 10;
@@ -83,6 +108,7 @@ void texture_test() {
 int main() try {
     model_test();
     texture_test();
+    world_test();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

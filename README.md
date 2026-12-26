@@ -82,14 +82,15 @@ by default in headless mode. Omit `--opengl` and change the output path
 to compare against the original 320×200 VGA frame. Headless OpenGL
 requires SDL's offscreen driver and a working EGL implementation.
 
-## Inspect models in OpenGL
+## Inspect models and terrain in OpenGL
 
 Open the assembled Tomcat, select a single model, list assets or validate
-all the model files and referenced textures without opening a window.
+the models, worlds and referenced textures without opening a window.
 
 ```sh
 nix run .#viewer
 nix run .#viewer -- --model MIG23EX
+nix run .#viewer -- --world USAN01
 nix run .#viewer -- --list
 nix run .#viewer -- --check
 SDL_VIDEO_DRIVER=offscreen nix run .#viewer -- --screenshot /tmp/f14.png
@@ -101,7 +102,12 @@ orbit and scroll to zoom. Use **Left** and **Right** to browse, **Space**
 to sweep the assembled Tomcat's wings, **T** to toggle textures, **W** for
 wireframe, **R** to reset the view and **Esc** to exit.
 
-The preview uses a fixed loadout and the palettes embedded in the PCX
+In world mode the viewer starts at the highest point in the theatre.
+Use **WASD** to move across the map one tile at a time, **F** for
+wireframe and **Left** or **Right** to switch theatres. The 16×16 tile
+preview shows the base terrain with a solid sea and the WLD palette.
+
+The model preview uses a fixed loadout and the palettes embedded in the PCX
 files. Single files are shown with zeroed animation state. Some are parts
 of larger objects or only visible under specific flight conditions.
 The [rendering notes](docs/rendering.md) cover the model format, world
