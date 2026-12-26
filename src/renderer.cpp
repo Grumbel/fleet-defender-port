@@ -24,7 +24,7 @@ uniform vec2 scale;
 uniform bool composite;
 out vec3 uvColor;
 out vec2 stepUV;
-out vec2 screenUV;
+out vec3 screen;
 out float fourthEdge;
 flat out ivec3 surface;
 void main() {
@@ -36,10 +36,11 @@ void main() {
     }
     if (material.z <= -3.0) {
         fourthEdge = position.z;
-        screenUV = position.xy / vec2(320,200);
-        gl_Position = vec4(screenUV * vec2(2,-2) + vec2(-1,1), 0, 1);
+        screen = vec3(position.xy / vec2(320,200), 1);
+        gl_Position = vec4(screen.xy * vec2(2,-2) + vec2(-1,1), 0, 1);
     } else if (nearPlane > 0.0) {
         gl_Position = vec4(position.xy, position.z - 2.0 * nearPlane, position.z);
+        screen = gl_Position.xyw;
     } else {
         vec3 p = position * basis;
         float depth = 3.0 - p.z;
@@ -63,7 +64,7 @@ uniform int paletteRow;
 uniform bool composite;
 in vec3 uvColor;
 in vec2 stepUV;
-in vec2 screenUV;
+in vec3 screen;
 in float fourthEdge;
 flat in ivec3 surface;
 out vec4 color;
@@ -129,7 +130,7 @@ void main() {
             vec2 coverage = clamp(0.5 + (0.5 - edge) / aa, 0.0, 1.0);
             alpha = min(coverage.x,coverage.y);
         }
-        vec4 mask = texture(raster, screenUV);
+        vec4 mask = texture(raster, screen.xy);
         if (surface.z == -3 && mask.a > 0.125) discard;
         if (surface.z <= -5 && (mask.a < 0.125 || mask.a > 0.375 ||
             int(round(mask.g * 255.0)) != -5 - surface.z)) discard;
@@ -146,11 +147,15 @@ void main() {
         if (surface.z == 2 && index == 0) discard;
         index = (index + surface.y) & 255;
     } else if (surface.z < 0) {
-        vec2 uv = gl_FragCoord.xy / vec2(textureSize(underlay, 0));
+        // Project into the same lower-left texture coordinates as
+        // the canopy snapshot. Mesa can leave gl_FragCoord flipped for
+        // the window when the framebuffer object is bound after it.
+        vec2 uv = screen.xy / screen.z * 0.5 + 0.5;
         ivec2 pixel = ivec2(vec2(uv.x,1.0-uv.y) * vec2(320,200));
         if (surface.z == -1) {
             vec4 base = texelFetch(raster, pixel, 0);
-            index = lookup(texelFetch(underlay, ivec2(gl_FragCoord.xy), 0).r, base);
+            ivec2 source = ivec2(uv * vec2(textureSize(underlay, 0)));
+            index = lookup(texelFetch(underlay, source, 0).r, base);
             index = int(round(255.0 * texelFetch(palettes, ivec2(index, paletteRow+1), 0).r));
         } else if (((pixel.x + pixel.y) & 1) != 0)
             index = surface.y;

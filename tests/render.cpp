@@ -90,6 +90,25 @@ void check_composition() {
     draw(&frame);
     expect(32, 32, palette[3]);
     expect(20, 32, palette[4]);
+    // A small off-center canopy must sample its own backing polygon.
+    // The opposite half of the screen has only the fallback background.
+    // Drawing an instrument to the window first makes Mesa keep the
+    // window's flipped gl_FragCoord for the next offscreen tint.
+    frame.hud.strokes = {{100, 50, 120, 50, 3}};
+    draw(&frame);
+    ++frame.serial;
+    frame.scene = {};
+    for (auto &point : glass)
+        point[1] += 1;
+    frame.tint[1] = 4;
+    frame.tint[3] = 1;
+    frame.scene.append(cmd, glass, 0, false, false, 0x0101);
+    frame.scene.append(cmd, glass, 0, false, false, 0xfa00);
+    draw(&frame);
+    expect(32, 48, palette[4]);
+    expect(32, 16, palette[2]);
+    frame.hud.strokes.clear();
+    frame.tint[3] = 4;
     // A cloud row wraps negative U and positive V within the bottom
     // right quadrant of the live page, then translates through row 7.
     ++frame.serial;
