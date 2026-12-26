@@ -474,7 +474,7 @@ void FlightCapture::project_sky(unsigned ds) {
         scene.batches.push_back({unsigned(scene.vertices.size()), 4});
         for (unsigned k = 0; k < 4; ++k) {
             float x = (k == 1 || k == 2) ? columns : 0;
-            float a = x - float(pitch / 2), b = y + (k >= 2 ? 0.5f : -0.5f) - 152;
+            float a = x - float(pitch / 2), b = y + (k >= 2 ? 0.5f : -0.5f) - sky_center;
             float dx = (c * a + s * b * 8 / 9) / det;
             float dy = (c * b / 2 - s * a) / det;
             // Each edge lies halfway to the adjacent sample. Unwrap

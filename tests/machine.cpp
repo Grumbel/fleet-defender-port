@@ -22,6 +22,8 @@ class TerrainTestCamera {
         auto &m = *static_cast<Machine *>(self);
         try {
             auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+            // A 45-degree bank exercises the inclusive last scratch row.
+            m.poke16(sp + 8, 0x2000);
             unsigned dst = sp + 4 + 3 * 2;
             for (unsigned value : {30 * 4096, 0x100000 - 42 * 4096, 1000}) {
                 m.poke16(dst, value);
@@ -234,6 +236,9 @@ void test_steam(const fs::path &game) {
         run(500);
         cockpit("CPFTP1.PIC", 150);
         require(probe.frame()->terrain_faces > 100, "terrain missing in cockpit");
+        require(std::ranges::any_of(probe.frame()->scene.vertices,
+                                    [](const DrawVertex &v) { return v.material[2] == 3 + 304; }),
+                "missing final sky row in steep turn");
     }
     key("kp4");
     run(650);

@@ -221,8 +221,10 @@ retains its previous contents. The verification path checks these samples
 before the game rotates the scratch page at DS:[1ea2] into the view.
 
 The native path inverts the rotation to draw one strip per sampled
-row. The scratch center is (floor(pitch / 2), 152). The screen center
-comes from the active view. The horizontal sampling rate is half the
+row. The scratch center is (floor(pitch / 2), 152). The sampler starts
+at 152 minus the radius at 1e64e and includes 152 plus the radius at
+1e761. A steep bank can reach radius 152, covering rows 0 through 304.
+The screen center comes from the active view. The horizontal sampling rate is half the
 VGA rate. Adjacent rows interpolate in texture space with a 128-texel
 repeat. The shader retains the original row translations. Solid sky colors and unsampled
 rows come from the VGA fallback.
@@ -385,9 +387,10 @@ needle restores the dial face.
   uses the original PCX texel indices and the dynamic palette.
 
 The live path still runs both rasterizers. Radar displays, warning lights
-and the navigation display still use VGA. The optional Steam test places the
-camera over cell (30, 42) in USAN01 to exercise the terrain pass and
-compares 256 heights and 225 tile IDs with the guest scratch grid.
+and the navigation display still use VGA. The optional Steam test banks
+the camera 45 degrees over cell (30, 42) in USAN01. It checks the last
+sky row and compares 256 heights and 225 tile IDs with the guest scratch
+grid.
 
 ## OpenGL reference viewer
 

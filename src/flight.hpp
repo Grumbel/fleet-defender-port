@@ -58,7 +58,10 @@ class FlightCapture {
         unsigned quadrant, columns;
         bool doubled;
     };
-    static constexpr unsigned sky_height = 304;
+    // The guest samples from center - radius through center + radius,
+    // inclusive. In steep turns the radius reaches the center row.
+    static constexpr unsigned sky_center = 152;
+    static constexpr unsigned sky_height = 2 * sky_center + 1;
     std::map<unsigned, SkyRow> rows;
     unsigned pitch = 0;
     const World *world = nullptr;
