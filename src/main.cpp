@@ -53,7 +53,7 @@ Run Fleet Defender Gold from the directory containing F14GOLD and CD.
 The default is ~/games/SteamLibrary/steamapps/common/Fleet Defender
 
   --skip-intro         skip the opening movie
-  --opengl             render external-view 3DZ models in OpenGL (experimental)
+  --opengl             render external scenery and models in OpenGL (experimental)
   --fullscreen         start fullscreen (Alt+Enter toggles)
   --square-pixels      show the original 320x200 pixels without 4:3 correction
   --joystick NAME      use a matching joystick or "none"
@@ -185,7 +185,7 @@ int main(int argc, char **argv) try {
         std::cerr << machine.now_us() / 1000 << " ms, mode " << std::hex << machine.video_mode()
                   << ", " << machine.describe_cpu() << '\n';
     if (options.opengl && (headless || config.trace))
-        std::cerr << std::dec << host->native_frames() << " native model frames captured\n";
+        std::cerr << std::dec << host->native_frames() << " native flight frames captured\n";
     return machine.exit_code();
 } catch (const std::exception &error) {
     std::cerr << "fleet-defender-port: " << error.what() << '\n';

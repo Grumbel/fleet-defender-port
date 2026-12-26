@@ -54,6 +54,7 @@ struct MouseState {
 // vectors exactly as it would on a PC.
 class Machine {
     friend class FlightCapture;
+    friend class TerrainTestCamera;
 
   public:
     struct Config {

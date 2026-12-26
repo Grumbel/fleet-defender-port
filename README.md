@@ -45,7 +45,7 @@ window, input and audio. No external DOSBox installation is needed.
 `D:` (label `FD`). It calls `PLAYFLC.EXE` for the movie, `F.EXE` for
 the menus and `F14.EXE` for the simulator. The original software
 renderer supplies the default display. OpenGL is available for external
-flight views and in a standalone model viewer.
+flight views and in a standalone model and terrain viewer.
 
 The tested path on x86-64 Linux covers the intro, menus, Scramble,
 cockpit and view changes. Campaigns, full missions and physical joystick
@@ -53,7 +53,7 @@ calibration remain unverified. Sound support targets the Steam edition's
 AdLib and 8-bit Sound Blaster driver. The Windows multimedia extras are
 outside this runtime.
 
-## Fly with OpenGL models
+## Fly with OpenGL
 
 Start the experimental OpenGL 3.3 renderer, select Scramble (**S**) and
 Take Off (**T**), then press **F5** for the external chase camera.
@@ -64,10 +64,12 @@ nix run . -- --opengl --skip-intro
 ```
 
 The simulator supplies the camera, poses, loadout, draw order and palette
-for each frame. OpenGL draws the 3DZ models at window resolution in
-supported 320×170 views. The original software renderer still runs and
-supplies the scenery, instruments, status bar and other views. This mode
-targets visual detail. It still pays the CPU cost of the DOS renderer.
+for each frame. In supported 320×170 external views, OpenGL draws the
+clouds, water, textured terrain and 3DZ models at window resolution.
+Scramble starts above the clouds, where the game skips the ground mesh.
+The DOS renderer still runs and supplies the sky gradient, instruments,
+status bar, software effects and other views. This mode targets visual
+detail and still pays the CPU cost of the DOS renderer.
 
 To reproduce the chase view without a visible window, run
 
@@ -130,10 +132,11 @@ ctest --test-dir build --output-on-failure
 
 The flight test uses a temporary state directory. It checks audio,
 clicks Scramble, takes off, changes views and compares native surface
-ordering, transforms and projection with the simulator in F5. It also
-checks the return to the cockpit. The asset test builds a draw list for
-every model. To inspect the VGA output of a similar flight, capture a
-frame after 12 emulated seconds.
+ordering, transforms and projection with the simulator in F5. A test-only
+camera position below the clouds checks the terrain grid, cloud and
+water samples and land draws before returning to the cockpit. The asset
+test builds a draw list for every model and world. To inspect the VGA
+output of a similar flight, capture a frame after 12 emulated seconds.
 
 ```sh
 nix run . -- --headless --skip-intro --state-dir "$(mktemp -d)" \

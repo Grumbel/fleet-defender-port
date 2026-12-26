@@ -3,10 +3,14 @@
 
 #include "flight.hpp"
 #include <algorithm>
+#include <cmath>
+#include <numeric>
 
 namespace fd {
 namespace {
 constexpr unsigned start_view = 0xd5ec, draw = 0x60eb, finish = 0x61b1, present = 0x1e2cb;
+constexpr unsigned sky = 0x8110, sky_low = 0x8262, rotate_sky = 0x1eee2, sky_done = 0xd66a;
+constexpr unsigned grid = 0x99eb, face = 0x87ae, second_face = 0x8924, terrain_done = 0xd6da;
 constexpr unsigned area = FlightFrame::width * FlightFrame::height;
 
 using Bytes = std::span<const std::uint8_t>;
@@ -18,10 +22,13 @@ std::int32_t integer(Bytes b, unsigned offset) {
 
 FlightCapture::FlightCapture(Machine &m, const Assets &a, bool verify)
     : machine(m), assets(a), verify(verify) {
-    hooks.reserve(4);
+    constexpr unsigned locations[]{start_view,   sky,  sky_low, rotate_sky,
+                                   sky_done,     grid, face,    second_face,
+                                   terrain_done, draw, finish,  present};
+    hooks.reserve(std::size(locations));
     try {
         machine.check(uc_ctl_flush_tb(machine.uc_));
-        for (unsigned pc : {start_view, draw, finish, present}) {
+        for (unsigned pc : locations) {
             uc_hook hook;
             machine.check(uc_hook_add(machine.uc_, &hook, UC_HOOK_CODE,
                                       reinterpret_cast<void *>(callback), this, pc, pc));
@@ -70,6 +77,10 @@ void FlightCapture::observe(unsigned pc) {
     if (pc == start_view) {
         active = false;
         pending = {};
+        pitch = 0;
+        rows.clear();
+        world = nullptr;
+        checked_pages.clear();
         // Check the loaded Steam image before interpreting any guest structures.
         if (m.psp_ != 0x500 ||
             m.read(draw, 10) !=
@@ -85,7 +96,7 @@ void FlightCapture::observe(unsigned pc) {
     }
     if (pc == present) {
         displayed = {};
-        if (active && !pending.scene.batches.empty()) {
+        if (active && !pending.after.empty() && !pending.scene.batches.empty()) {
             displayed = std::move(pending);
             displayed.serial = ++completed;
         }
@@ -94,12 +105,198 @@ void FlightCapture::observe(unsigned pc) {
     }
     if (!active)
         return;
+    switch (pc) {
+    case sky:
+    case sky_low:
+        return sky_row(ds, pc == sky_low);
+    case rotate_sky:
+        return project_sky(ds);
+    case sky_done: {
+        pending.near_plane = integer(m.read(ds + 0x46, 4), 0) / 16384.f;
+        if (pending.near_plane <= 0)
+            throw std::runtime_error("invalid camera clipping");
+        pending.background = pending.after = m.read(buffer, area);
+        pending.software.resize(area);
+        auto tint = m.read(ds + m.peek16(ds + 0x284), 256);
+        std::ranges::copy(tint, pending.tint.begin());
+        return;
+    }
+    case grid:
+        return terrain_grid(ds);
+    case face:
+    case second_face:
+        return terrain_face(ds);
+    case terrain_done:
+        return track_changes(pending.terrain_faces == 0);
+    }
     unsigned ctx = ds + m.peek16(ds + 0x69be);
     bool nested = m.peek16(ds + 0x74) != 0;
     if (pc == draw)
         begin_object(ds, ctx, nested);
     else
         end_object(ctx, nested);
+}
+
+// Between native passes, retain software effects until another captured
+// draw overwrites them. The guest page provides the comparison baseline.
+void FlightCapture::track_changes(bool software) {
+    if (pending.after.empty())
+        throw std::runtime_error("missing scenery pass");
+    auto pixels = machine.read(buffer, area);
+    for (unsigned i = 0; i < area; ++i)
+        if (pixels[i] != pending.after[i])
+            pending.software[i] = software;
+    pending.after = std::move(pixels);
+}
+
+// Both sky samplers walk a repeating 128x128 quadrant in 8.8 fixed
+// point. The low detail sampler writes each result to two columns.
+void FlightCapture::sky_row(unsigned ds, bool doubled) {
+    auto &m = machine;
+    auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+    auto args = m.read(sp + 4, 18);
+    unsigned width = word(args, 16), offset = word(args, 10);
+    unsigned quadrant = (word(args, 8) - m.peek16(ds + 0x2af2)) * 16;
+    if (!width || width * sky_height > 65536 || (pitch && width != pitch) || offset % width ||
+        offset / width >= sky_height || (quadrant & ~0x8080u) ||
+        word(args, 12) != m.peek16(ds + 0x1ea2))
+        throw std::runtime_error("unexpected cloud or water page");
+    if (!pitch) {
+        // The game rewrites the water quadrant of CLDWTR5 in EMS.
+        pending.sky_maps.resize(sky_height * 256);
+        pending.sky_page = assets.cloud_page;
+        pending.sky_texels = m.read(16u * m.peek16(ds + 0x2af2), 65536);
+    }
+    pitch = width;
+    auto y = offset / pitch;
+    rows[y] = {word(args, 0),
+               word(args, 2),
+               2 * std::int16_t(word(args, 4)),
+               2 * std::int16_t(word(args, 6)),
+               quadrant,
+               doubled};
+    auto table = pending.sky_maps.begin() + y * 256;
+    if (auto seg = word(args, 14))
+        std::ranges::copy(m.read(16u * seg, 256), table);
+    else
+        std::iota(table, table + 256, 0);
+}
+
+void FlightCapture::project_sky(unsigned ds) {
+    if (rows.empty())
+        return;
+    auto &m = machine;
+    auto bp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_BP));
+    // Invert the scratch-page sampler. The VGA image has rectangular
+    // pixels and the scratch image has half the horizontal resolution.
+    float c = std::int16_t(m.peek16(bp - 0x42)) / 64.f;
+    float s = std::int16_t(m.peek16(bp - 0x48)) / 64.f;
+    float det = c * c / 2 + s * s * 8 / 9;
+    if (det < 0.4f || det > 0.6f)
+        throw std::runtime_error("unexpected sky rotation");
+    auto scratch = verify ? m.read(16u * m.peek16(ds + 0x1ea2), pitch * sky_height)
+                          : std::vector<std::uint8_t>{};
+    auto &scene = pending.scene;
+    for (auto &[y, row] : rows) {
+        auto [u, v, du, dv, quadrant, doubled] = row;
+        if (verify) {
+            for (unsigned x = 0; x < pitch; ++x) {
+                int i = doubled ? x & ~1u : x;
+                int tx = ((u + i * du) >> 8) & 127, ty = ((v + i * dv) >> 8) & 127;
+                auto index = pending.sky_texels[quadrant + 256 * ty + tx];
+                if (pending.sky_maps[y * 256 + index] != scratch[y * pitch + x])
+                    throw std::runtime_error("sky sampler mismatch on row " + std::to_string(y));
+                ++pending.verified_samples;
+            }
+        }
+        scene.batches.push_back({unsigned(scene.vertices.size()), 4});
+        for (unsigned k = 0; k < 4; ++k) {
+            float x = (k == 1 || k == 2) ? pitch : 0;
+            float a = x - pitch / 2.f, b = y + (k >= 2 ? 0.5f : -0.5f) - 152;
+            float dx = (c * a + s * b * 8 / 9) / det;
+            float dy = (c * b / 2 - s * a) / det;
+            // Each edge lies halfway to the adjacent sample. Unwrap
+            // around the middle of the row so both ends use the same
+            // repeat, even when the horizon crosses a texture seam.
+            auto adjacent = rows.find(k < 2 ? y - 1 : y + 1);
+            const auto &next = adjacent != rows.end() && adjacent->second.quadrant == quadrant
+                                   ? adjacent->second
+                                   : row;
+            auto texel = [&](int start, int step, int other, int increment) {
+                float slope = (increment - step) / 256.f;
+                float mid = (other - start) / 256.f + slope * pitch / 2;
+                return (start + step * x) / 256 + 0.5f * (std::remainder(mid, 128.f) + slope * a);
+            };
+            constexpr float z = 1024;
+            scene.vertices.push_back(
+                {{dx * z / 160, (15 - dy) * z / 100, z},
+                 {texel(u, du, next.u, next.du), texel(v, dv, next.v, next.dv), 0},
+                 {float(assets.cloud_page), float(quadrant), float(3 + y)}});
+        }
+    }
+}
+
+void FlightCapture::terrain_grid(unsigned ds) {
+    auto &m = machine;
+    auto tiles = m.read(Machine::frame, World::bank_size);
+    for (auto &[name, candidate] : assets.worlds)
+        if (candidate.tiles == tiles) {
+            world = &candidate;
+            break;
+        }
+    if (!world)
+        throw std::runtime_error("unknown world in EMS");
+    track_changes(true);
+    if (verify) {
+        int x = m.peek16(ds + 0xc61c), y = m.peek16(ds + 0xc976);
+        unsigned scratch = 16u * m.peek16(ds + 0x1ea2);
+        auto points = m.read(scratch, 256 * 34);
+        auto cells = m.read(scratch + 0x8000, 256 * 16);
+        for (int i = 0; i < 256; ++i) {
+            if (world->height(x + i % 16 - 8, y + i / 16 - 8) != word(points, 34 * i))
+                throw std::runtime_error("WLD elevation mismatch at " + std::to_string(i));
+            ++pending.verified_heights;
+            if (i % 16 < 15 && i / 16 < 15) {
+                auto id = world->tile(x + i % 16 - 8, y + i / 16 - 8);
+                if (cells[i * 16 + 4] != id)
+                    throw std::runtime_error("WLD tile mismatch at " + std::to_string(i));
+                ++pending.verified_tiles;
+            }
+        }
+    }
+}
+
+void FlightCapture::terrain_face(unsigned ds) {
+    auto &m = machine;
+    // At both call sites the far return address has yet to be pushed.
+    auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+    auto args = m.read(sp, 14);
+    unsigned count = word(args, 0), bank = m.mapped_[0].page / 4;
+    if (!world || (count != 3 && count != 4) || args[8] != 6 ||
+        Machine::linear(word(args, 6), word(args, 4)) != buffer ||
+        Machine::linear(word(args, 12), word(args, 10)) != Machine::frame || bank < 3 ||
+        bank >= 3 + World::atlas_count)
+        throw std::runtime_error("unexpected terrain draw");
+    unsigned page = world->first_page + bank - 3;
+    if (checked_pages.insert(page).second &&
+        m.read(Machine::frame, World::bank_size) != assets.textures.at(page).indices)
+        throw std::runtime_error("unknown terrain page in EMS");
+
+    auto pointers = m.read(ds + word(args, 2), count * 4);
+    Command cmd{};
+    cmd.op = Op::masked;
+    cmd.bias = std::int8_t(args[9]);
+    std::array<Vec3, 4> positions;
+    for (unsigned i = 0; i < count; ++i) {
+        auto p = Machine::linear(word(pointers, i * 4 + 2), word(pointers, i * 4));
+        auto vertex = m.read(p, 28);
+        float x = integer(vertex, 0) / 16384.f, y = integer(vertex, 4) / 16384.f;
+        float z = integer(vertex, 8) / 16384.f;
+        positions[i] = {256 * x / 160, (15 * z - 256 * y) / 100, z};
+        cmd.corners.push_back({std::uint8_t(i), 0, vertex[24], vertex[26]});
+    }
+    pending.scene.append(cmd, positions, page, true);
+    ++pending.terrain_faces;
 }
 
 void FlightCapture::begin_object(unsigned ds, unsigned context, bool nested) {
@@ -117,17 +314,7 @@ void FlightCapture::begin_object(unsigned ds, unsigned context, bool nested) {
     }
     if (!nested) {
         children.clear();
-        auto before = m.read(buffer, area);
-        if (pending.background.empty()) {
-            pending.background = std::move(before);
-            auto tint = m.read(ds + m.peek16(ds + 0x284), 256);
-            std::ranges::copy(tint, pending.tint.begin());
-        } else {
-            // Preserve software draws interleaved with model calls.
-            for (unsigned i = 0; i < area; ++i)
-                if (before[i] != pending.after[i])
-                    pending.background[i] = before[i];
-        }
+        track_changes(true);
     }
 
     auto address = far_address(0);
@@ -153,9 +340,8 @@ void FlightCapture::begin_object(unsigned ds, unsigned context, bool nested) {
     item.textured = m.peek16(ds + 0x7e) == 0 && far_address(0x10) != 0;
     item.masked = m.peek16(ds + 0x80) == 0;
     float near_plane = integer(m.read(ds + 0x46, 4), 0) / 16384.f;
-    if (near_plane <= 0 || (pending.near_plane && pending.near_plane != near_plane))
+    if (pending.near_plane != near_plane)
         throw std::runtime_error("inconsistent camera clipping");
-    pending.near_plane = near_plane;
     auto colors = m.read(ds + m.peek16(ds + 0x2b3a), 512);
     for (unsigned i = 0; i < 256; ++i)
         item.colors[i] = word(colors, 2 * i);
@@ -238,7 +424,7 @@ void FlightCapture::end_object(unsigned context, bool nested) {
     if (verify)
         check_vertices(parent);
     submit(parent);
-    pending.after = machine.read(buffer, area);
+    track_changes(false);
 }
 
 void FlightCapture::submit(const Instance &item) {

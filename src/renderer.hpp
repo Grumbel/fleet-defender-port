@@ -12,7 +12,7 @@ struct Viewport {
 };
 // Create and destroy while the same OpenGL 3.3 core context is current.
 class Renderer {
-    unsigned program, vao, buffer, textures[5], target;
+    unsigned program, vao, buffer, textures[6], target;
     int target_width = 0, target_height = 0;
     int palette_row;
     unsigned rendered = 0;

@@ -42,6 +42,7 @@ void main() {
 
 const char *fragment_shader = R"(#version 330 core
 uniform usampler2DArray pages;
+uniform usampler2D skyMaps;
 uniform sampler2D palettes;
 uniform sampler2D raster;
 uniform sampler2D geometry;
@@ -53,7 +54,7 @@ in vec3 uvColor;
 flat in ivec3 surface;
 out vec4 color;
 
-// The offscreen model pass stores an index and a coverage flag in RG8.
+// The offscreen geometry pass stores an index and a coverage flag in RG8.
 // Uncovered pixels get their index from the original scenery. Opaque VGA
 // pixels contain later software graphics and take priority in the final pass.
 int lookup(vec2 sampleRG, vec4 base) {
@@ -72,7 +73,12 @@ void main() {
         return;
     }
     int index = int(round(uvColor.z));
-    if (surface.z > 0) {
+    if (surface.z >= 3) {
+        ivec2 uv = ivec2(floor(uvColor.xy)) & 127;
+        uv += ivec2(surface.y & 255, surface.y >> 8);
+        index = int(texelFetch(pages, ivec3(uv, surface.x), 0).r);
+        index = int(texelFetch(skyMaps, ivec2(index, surface.z - 3), 0).r);
+    } else if (surface.z > 0) {
         ivec2 uv = ivec2(round(uvColor.xy));
         index = int(texelFetch(pages, ivec3(uv, surface.x), 0).r);
         if (surface.z == 2 && index == 0) discard;
@@ -157,7 +163,7 @@ Renderer::Renderer(std::span<const Texture> pages) : program(glCreateProgram()) 
         std::ranges::copy(page.indices, indices.begin() + 65536 * i);
         palettes.insert(palettes.end(), page.palette.begin(), page.palette.end());
     }
-    glGenTextures(5, textures);
+    glGenTextures(std::size(textures), textures);
     auto bind = [&](unsigned unit, GLenum target, const char *name) {
         glActiveTexture(GL_TEXTURE0 + unit);
         glBindTexture(target, textures[unit]);
@@ -177,12 +183,13 @@ Renderer::Renderer(std::span<const Texture> pages) : program(glCreateProgram()) 
     bind(2, GL_TEXTURE_2D, "raster");
     bind(3, GL_TEXTURE_2D, "geometry");
     bind(4, GL_TEXTURE_2D, "underlay");
+    bind(5, GL_TEXTURE_2D, "skyMaps");
     glGenFramebuffers(1, &target);
 }
 
 Renderer::~Renderer() {
     glDeleteFramebuffers(1, &target);
-    glDeleteTextures(5, textures);
+    glDeleteTextures(std::size(textures), textures);
     glDeleteBuffers(1, &buffer);
     glDeleteVertexArrays(1, &vao);
     glDeleteProgram(program);
@@ -210,7 +217,8 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
         // Keep palette indices until composition. RGB pixels with alpha 1
         // belong to the HUD or software draws after the final model.
         for (unsigned i = 0; i < frame->after.size(); ++i)
-            if (pixels[i] == palette[frame->after[i]])
+            if ((frame->software.empty() || !frame->software[i]) &&
+                pixels[i] == palette[frame->after[i]])
                 pixels[i] = std::uint32_t(frame->background[i]) << 16;
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, textures[1]);
@@ -231,6 +239,16 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
         rendered = 0;
     else if (!frame->serial || frame->serial != rendered || w != target_width ||
              h != target_height) {
+        if (!frame->sky_maps.empty()) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, textures[0]);
+            glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, frame->sky_page, 256, 256, 1,
+                            GL_RED_INTEGER, GL_UNSIGNED_BYTE, frame->sky_texels.data());
+            glActiveTexture(GL_TEXTURE5);
+            glBindTexture(GL_TEXTURE_2D, textures[5]);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, 256, frame->sky_maps.size() / 256, 0,
+                         GL_RED_INTEGER, GL_UNSIGNED_BYTE, frame->sky_maps.data());
+        }
         for (int i : {3, 4}) {
             glActiveTexture(GL_TEXTURE0 + i);
             glBindTexture(GL_TEXTURE_2D, textures[i]);
@@ -242,7 +260,7 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
         glBindFramebuffer(GL_FRAMEBUFFER, target);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[3], 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            throw std::runtime_error("incomplete model framebuffer");
+            throw std::runtime_error("incomplete geometry framebuffer");
         // Do not sample the active draw attachment.
         glActiveTexture(GL_TEXTURE3);
         glBindTexture(GL_TEXTURE_2D, 0);

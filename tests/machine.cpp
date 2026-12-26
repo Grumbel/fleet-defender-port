@@ -12,6 +12,37 @@
 namespace fs = std::filesystem;
 using namespace fd;
 
+namespace fd {
+// Scramble starts over the clouds. For a second sample, place just
+// the external camera below the clouds over the USAN01 mainland.
+class TerrainTestCamera {
+    Machine &machine;
+    uc_hook hook;
+    static void move(uc_engine *, std::uint64_t, std::uint32_t, void *self) {
+        auto &m = *static_cast<Machine *>(self);
+        try {
+            auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+            unsigned dst = sp + 4 + 3 * 2;
+            for (unsigned value : {30 * 4096, 0x100000 - 42 * 4096, 1000}) {
+                m.poke16(dst, value);
+                m.poke16(dst + 2, value >> 16);
+                dst += 4;
+            }
+        } catch (const std::exception &error) {
+            m.fail(error.what());
+        }
+    }
+
+  public:
+    explicit TerrainTestCamera(Machine &m) : machine(m) {
+        m.check(uc_ctl_flush_tb(m.uc_));
+        m.check(uc_hook_add(m.uc_, &hook, UC_HOOK_CODE, reinterpret_cast<void *>(move), &m, 0xd5ec,
+                            0xd5ec));
+    }
+    ~TerrainTestCamera() { uc_hook_del(machine.uc_, hook); }
+};
+} // namespace fd
+
 namespace {
 void require(bool ok, const char *why) {
     if (!ok)
@@ -154,6 +185,18 @@ void test_steam(const fs::path &game) {
     require(frame->background.size() == 320 * 170 && frame->after.size() == 320 * 170 &&
                 frame->after != frame->background,
             "missing model coverage");
+    require(frame->verified_samples > 10000 && !frame->terrain_faces, "cloud pass missing");
+    {
+        TerrainTestCamera low(machine);
+        run(700);
+        frame = probe.frame();
+        require(frame && frame->verified_samples > 10000, "missing low-altitude sky");
+        std::cerr << frame->terrain_faces << " land faces, " << frame->verified_heights
+                  << " heights, " << frame->verified_samples << " sky samples verified\n";
+        require(frame->verified_heights == 256 && frame->verified_tiles == 225 &&
+                    frame->terrain_faces > 100,
+                "missing land");
+    }
     key("f1");
     run(900);
     require(!probe.frame(), "stale model capture in cockpit");

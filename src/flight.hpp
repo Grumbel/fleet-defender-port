@@ -7,14 +7,17 @@
 
 namespace fd {
 // A completed external view. The VGA rasterizer still runs, supplying both
-// the scenery and an independent projection reference for the 3DZ models.
+// a fallback image and an independent reference for the native draws.
 struct FlightFrame {
     static constexpr int width = 320, height = 170;
     Scene scene;
     std::vector<std::uint8_t> background, after;
+    unsigned sky_page = 0;
+    std::vector<std::uint8_t> sky_texels, sky_maps, software;
     std::array<std::uint8_t, 256> tint{};
     std::set<std::string> models;
     float near_plane = 0;
+    unsigned terrain_faces = 0, verified_heights = 0, verified_tiles = 0, verified_samples = 0;
     unsigned serial = 0, objects = 0, verified_vertices = 0;
 };
 
@@ -41,6 +44,16 @@ class FlightCapture {
         int cx = 0, cy = 0;
         bool textured = false, masked = false;
     };
+    struct SkyRow {
+        int u, v, du, dv;
+        unsigned quadrant;
+        bool doubled;
+    };
+    static constexpr unsigned sky_height = 304;
+    std::map<unsigned, SkyRow> rows;
+    unsigned pitch = 0;
+    const World *world = nullptr;
+    std::set<unsigned> checked_pages;
     Machine &machine;
     const Assets &assets;
     bool verify, active = false;
@@ -52,6 +65,11 @@ class FlightCapture {
 
     static void callback(uc_engine *, std::uint64_t, std::uint32_t, void *);
     void observe(unsigned pc);
+    void sky_row(unsigned ds, bool doubled);
+    void project_sky(unsigned ds);
+    void terrain_grid(unsigned ds);
+    void terrain_face(unsigned ds);
+    void track_changes(bool software);
     void begin_object(unsigned ds, unsigned context, bool nested);
     void end_object(unsigned context, bool nested);
     void submit(const Instance &instance);

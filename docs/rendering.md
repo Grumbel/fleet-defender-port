@@ -153,7 +153,7 @@ child 1. This ordering also handles attached objects and coplanar details.
 
 ## Live external views
 
-[FlightCapture](../src/flight.cpp) observes four points in F14.EXE when
+[FlightCapture](../src/flight.cpp) observes the simulator in F14.EXE when
 `--opengl` is active. The hooks read the guest without changing its code,
 its model buffers or its VGA output. They require the Steam load address
 and check the draw and presentation code signatures. An unsupported
@@ -162,6 +162,12 @@ viewport or an unrecognized draw falls back to VGA.
 | Linear address | Capture event |
 | --- | --- |
 | d5ec | Start a new view. DS:[1c84] and DS:[1c86] give its width and height |
+| 8110, 8262 | Capture full and reduced detail cloud and water rows |
+| 1eee2 | Read roll coefficients before the scratch page is rotated |
+| d66a | Save the sky and sea as the fallback background |
+| 99eb | Resolve the WLD file from the tile bank in EMS |
+| 87ae, 8924 | Read a terrain polygon just before the rasterizer call |
+| d6da | Record the result of the DOS terrain pass |
 | 60eb | Match the resident model, capture its current instance and check its traversal |
 | 61b1 | Complete a model, including its nested calls, before its vertex cache is released |
 | 1e2cb | Publish the completed frame after the simulator copies the view to VGA |
@@ -174,6 +180,35 @@ difference between child and parent object pointers divided by 24. When
 the parent returns, the native traversal inserts each child at its op 2
 command. This preserves the order of the body, stores and markings even
 when some slots are empty.
+
+### Sky, water and land
+
+The game samples 128×128 quadrants of CLDWTR5.PCX from the segment
+at DS:[2af2]. It modifies the water quadrant in memory, so the GPU
+receives the live page. Each call supplies a starting UV pair and two
+signed increments in 8.8 fixed point. Each scratch column advances by
+twice the increments. The reduced detail loop advances twice as far
+and duplicates the sample. The optional 256-byte table translates
+palette indices by row. The verification path checks these samples
+before the game rotates the scratch page at DS:[1ea2] into the view.
+
+The native path inverts the rotation to draw one strip per sampled
+row. The scratch center is (pitch / 2, 152) and the screen center is
+(160, 85). The horizontal sampling rate is half the VGA rate. Adjacent
+rows interpolate in texture space with a 128-texel repeat. The shader
+retains the original row translations. Solid sky colors and unsampled
+rows come from the VGA fallback.
+
+When DS:[2b00] is set, the game omits the ground mesh. Otherwise it
+maps the WLD banks at e0000 and selects terrain faces in painter order.
+Each face supplies three or four far pointers to transformed vertices.
+The first three doublewords are camera coordinates in Q14, and the
+words at +18 and +1a are texture coordinates. The host checks each
+resident atlas against the decoded WLD data. Mode 6 uses a zero mask
+and the high byte of the draw mode gives the signed palette bias.
+The GPU samples per fragment, so the DOS paired pixels, polygon edges
+and distant textures can differ. The simulator still selects detail
+levels, transforms the grid and determines which faces to draw.
 
 ### Projection and comparison
 
@@ -197,14 +232,14 @@ homogeneous projection to retain detail at higher resolutions.
 ### Compositing and color
 
 The offscreen page segment is DS:[1ea0]. DS:[c978] holds the far pointer
-to the active model destination. The host saves the 320×170 scenery
-before the first top-level object and tracks changes to the page
-between objects. Pixels that changed after the final model stay on top,
+to the active model destination. The host saves the 320×170 background
+after the sky pass and tracks software writes between the native
+terrain and model draws. Pixels that changed after the final model stay on top,
 as does the 30-line status strip. This comparison uses displayed colors,
 so a later write of the same color cannot be distinguished. Interleaved
 software effects may also have different occlusion at model edges.
 
-The GPU draws models in submission order into an RG8 texture with a
+The GPU draws scenery and models in submission order into an RG8 texture with a
 palette index and coverage channel. This pass uses the guest sorting
 trees without a depth test. The final pass applies the live VGA palette.
 The indexed layer can be reused between simulator frames while the
@@ -220,10 +255,10 @@ host updates the screen and palette.
 * DS:[007e] and DS:[0080] govern texturing and masked details. OpenGL
   uses the original PCX texel indices and the dynamic palette.
 
-The live path still runs both rasterizers. Software terrain, cockpit
-graphics and HUD composition remain separate work. The next terrain
-trace should relate the WLD bank reads to the scenery page just before
-the first model draw.
+The live path still runs both rasterizers. Cockpit graphics and HUD
+composition remain in software. The optional Steam test places the
+camera over cell (30, 42) in USAN01 to exercise the terrain pass and
+compares 256 heights and 225 tile IDs with the guest scratch grid.
 
 ## OpenGL reference viewer
 

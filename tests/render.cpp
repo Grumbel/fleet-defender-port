@@ -38,7 +38,8 @@ void check_pixels() {
 void check_composition() {
     // At 64x64, the center of the triangle lies over the model layer.
     // The top corners are scenery and the bottom strip is untouched VGA.
-    Renderer renderer({});
+    std::array<Texture, 1> pages{};
+    Renderer renderer(pages);
     FlightFrame frame;
     frame.serial = 1;
     frame.near_plane = 1;
@@ -78,6 +79,24 @@ void check_composition() {
     frame.scene.append(cmd, triangle, 0, false, false, 0xfa00);
     draw(&frame);
     expect(32, 32, palette[4]);
+    // A cloud row wraps negative U and positive V within the bottom
+    // right quadrant of the live page, then translates through row 7.
+    ++frame.serial;
+    frame.sky_texels.resize(65536);
+    frame.sky_texels[130 * 256 + 255] = 9;
+    frame.sky_maps.resize(8 * 256);
+    frame.sky_maps[7 * 256 + 9] = 3;
+    frame.scene = {};
+    for (auto point : triangle)
+        frame.scene.vertices.push_back({point, {-0.25f, 130.75f, 0}, {0, 0x8080, 3 + 7}});
+    frame.scene.batches = {{0, 3}};
+    draw(&frame);
+    expect(32, 32, palette[3]);
+    // Software draws between scenery and objects retain their coverage.
+    frame.software.assign(frame.after.size(), 1);
+    draw(&frame);
+    expect(32, 32, palette[1]);
+    frame.software.clear();
     // A later HUD draw overwrites the original model and must win.
     std::ranges::fill(frame.after, 2);
     draw(&frame);
