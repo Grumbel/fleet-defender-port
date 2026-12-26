@@ -199,6 +199,23 @@ void test_steam(const fs::path &game) {
                     frame->terrain_faces > 100,
                 "missing land");
     }
+    // Sample inside the VGA clear and blit as well as between frames.
+    // The F5 and F4 status strips are entirely below the scenery.
+    machine.key(key_by_name("f4").value(), true);
+    auto previous = probe.frames();
+    bool interrupted = false;
+    for (unsigned i = 0; i < 250; ++i) {
+        run(1);
+        if (i == 99)
+            machine.key(key_by_name("f4").value(), false);
+        frame = probe.frame();
+        require(frame && !frame->panel && frame->height == 170, "lost external view");
+        auto raster = probe.raster();
+        interrupted |= raster.pixels != machine.pixels();
+        for (unsigned j = 0; j < frame->area(); ++j)
+            require(raster.pixels[j] == raster.palette[frame->after[j]], "torn external frame");
+    }
+    require(interrupted && probe.frames() > previous, "did not cross a VGA update");
     key("f1");
     run(900);
     auto cockpit = [&](const char *name, int height) {

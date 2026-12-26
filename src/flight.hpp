@@ -38,7 +38,11 @@ class FlightCapture {
     FlightCapture &operator=(const FlightCapture &) = delete;
 
     const FlightFrame *frame() const;
-    std::array<std::uint32_t, 256> palette() const { return machine.vga_.palette(); }
+    struct Raster {
+        std::vector<std::uint32_t> pixels;
+        std::array<std::uint32_t, 256> palette;
+    };
+    Raster raster() const;
     unsigned frames() const { return completed; }
 
   private:
@@ -83,6 +87,7 @@ class FlightCapture {
     unsigned buffer = 0, completed = 0;
     std::vector<uc_hook> hooks;
     FlightFrame pending, displayed;
+    std::optional<Raster> held;
     Instance parent;
     std::map<unsigned, Instance> children;
 

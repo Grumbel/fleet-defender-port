@@ -179,6 +179,7 @@ viewport or an unrecognized draw falls back to VGA.
 
 | Linear address | Capture event |
 | --- | --- |
+| 1e28d | Save the displayed VGA page and palette before camera setup |
 | d5ec | Start a new view. DS:[1c84] and DS:[1c86] give its width and height |
 | 8110, 8262 | Capture full and reduced detail cloud and water rows |
 | 1eee2 | Read roll coefficients before the scratch page is rotated |
@@ -268,7 +269,9 @@ homogeneous projection to retain detail at higher resolutions.
 DS:[ae94] selects the view and DS:[1c76] selects the seat. The clip
 rectangle is still being set up at d5ec. Read the projection center
 at 1eee2 and check the completed viewport at d66a. The fixed cockpit
-views use (160, 56). F6 and F8 use (160, 100) and 199 rows.
+views use (160, 56). F6 and F8 use (160, 100) and 199 rows. When a
+radio message reserves the bottom eight rows, DS:[1c86] drops to 192
+while the projection and clip rectangle stay unchanged.
 
 | View | Keypad | Pilot picture and rows | Rear picture and rows |
 | --- | --- | --- | --- |
@@ -392,6 +395,13 @@ the transparent color. The tactical view has no outside opening, so
 the renderer can present a verified display on its own.
 
 ### Compositing and color
+
+The host can refresh during a camera change or partway through the
+simulator's copy to VGA. From 1e28d until 1e2cb it pairs the last
+completed scene with the VGA pixels and palette saved before camera
+setup. This prevents a page clear or a partially copied model from
+being mistaken for a software overlay. Outside this interval the host
+reads the live display.
 
 The offscreen page segment is DS:[1ea0]. DS:[c978] holds the far pointer
 to the active model destination. The host saves the background for

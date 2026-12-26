@@ -181,8 +181,8 @@ struct SdlHost::Impl {
             return;
         width = machine.width();
         height = machine.height();
-        auto pixels = machine.pixels();
-        gl->present(capture->frame(), capture->palette(), pixels, width, height, viewport(w, h));
+        auto raster = capture->raster();
+        gl->present(capture->frame(), raster.palette, raster.pixels, width, height, viewport(w, h));
     }
 
     void close_joystick() {

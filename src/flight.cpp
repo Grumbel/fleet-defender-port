@@ -8,6 +8,7 @@
 
 namespace fd {
 namespace {
+constexpr unsigned prepare = 0x1e28d;
 constexpr unsigned start_view = 0xd5ec, draw = 0x60eb, finish = 0x61b1, present = 0x1e2cb;
 constexpr unsigned sky = 0x8110, sky_low = 0x8262, rotate_sky = 0x1eee2, sky_done = 0xd66a;
 constexpr unsigned grid = 0x99eb, face = 0x87ae, second_face = 0x8924, terrain_done = 0xd6da;
@@ -34,7 +35,10 @@ Vec3 project(std::int32_t x, std::int32_t y, std::int32_t z, int cx, int cy) {
     return {(x / 64.f + (cx - 160) * depth) / 160, ((100 - cy) * depth - y / 64.f) / 100, depth};
 }
 
-bool full_width(Bytes viewport, int height) {
+bool full_width(Bytes viewport, const FlightFrame &frame) {
+    // A radio message shortens the full-screen blit, while the
+    // projection and model clip rectangle retain their full height.
+    int height = !frame.panel && frame.height == 192 ? 199 : frame.height;
     return integer(viewport, 0) == 0 && integer(viewport, 4) == 0 &&
            integer(viewport, 8) == FlightFrame::width - 1 && integer(viewport, 12) == height;
 }
@@ -50,7 +54,8 @@ FlightCapture::FlightCapture(Machine &m, const Assets &a, bool verify)
                                    left_cue,     right_cue,  horizon,     markings,
                                    ring_start,   ring_end,   display_end, navigation,
                                    warning,      radar,      tactical,    navigation_end,
-                                   compass_card, tick_outer, tick_inner,  symbol_row};
+                                   compass_card, tick_outer, tick_inner,  symbol_row,
+                                   prepare};
     hooks.reserve(std::size(locations));
     try {
         machine.check(uc_ctl_flush_tb(machine.uc_));
@@ -79,6 +84,12 @@ const FlightFrame *FlightCapture::frame() const {
     return &displayed;
 }
 
+FlightCapture::Raster FlightCapture::raster() const {
+    if (held && frame())
+        return *held;
+    return {machine.pixels(), machine.vga_.palette()};
+}
+
 void FlightCapture::callback(uc_engine *, std::uint64_t pc, std::uint32_t, void *self) {
     auto &capture = *static_cast<FlightCapture *>(self);
     try {
@@ -99,6 +110,15 @@ void FlightCapture::observe(unsigned pc) {
     if (!m.program().ends_with("\\F14.EXE") || m.video_mode() != 0x13) {
         active = false;
         displayed = {};
+        held.reset();
+        return;
+    }
+    if (pc == prepare) {
+        // Camera changes clear the VGA page before drawing starts.
+        // Keep the previous scene and its entire raster together until
+        // the simulator has finished copying the new view and overlays.
+        if (frame())
+            held = Raster{m.pixels(), m.vga_.palette()};
         return;
     }
     unsigned ds = 16u * m.reg(UC_X86_REG_DS);
@@ -123,6 +143,7 @@ void FlightCapture::observe(unsigned pc) {
         return start_camera(ds);
     }
     if (pc == present) {
+        held.reset();
         displayed = {};
         // The rear tactical panel has no opening onto the 3D scene.
         // Its own verified display is sufficient to publish the frame.
@@ -206,7 +227,7 @@ void FlightCapture::observe(unsigned pc) {
         return project_sky(ds);
     case sky_done: {
         auto viewport = m.read(ds + 0x10a, 20);
-        if (!full_width(viewport, pending.height) || word(viewport, 16) != pending.cx ||
+        if (!full_width(viewport, pending) || word(viewport, 16) != pending.cx ||
             word(viewport, 18) != pending.cy) {
             active = false;
             return;
@@ -252,7 +273,7 @@ void FlightCapture::start_camera(unsigned ds) {
             {"CPBTP1.PIC", "CPBLT1.PIC", "CPBRT1.PIC", "CPBDN1.PIC", "CPBBL1.PIC", "CPBBR1.PIC"}};
         pending.panel = &assets.cockpits.at(names[seat][view]);
         pending.window.resize(pending.area());
-    } else if (pending.height != 170 && pending.height != 199)
+    } else if (pending.height != 170 && pending.height != 192 && pending.height != 199)
         return;
     active = true;
 }
@@ -697,7 +718,7 @@ void FlightCapture::begin_object(unsigned ds, unsigned context, bool nested) {
     };
     auto viewport = m.read(ds + 0x10a, 20);
     if (Machine::linear(m.peek16(ds + 0xc97a), m.peek16(ds + 0xc978)) != buffer ||
-        !full_width(viewport, pending.height)) {
+        !full_width(viewport, pending)) {
         active = false;
         return;
     }
