@@ -1,0 +1,157 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "machine.hpp"
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using namespace fd;
+
+namespace {
+void require(bool ok, const char *why) {
+    if (!ok)
+        throw std::runtime_error(why);
+}
+
+struct TempDir {
+    fs::path path;
+    TempDir() {
+        auto name = (fs::temp_directory_path() / "fleet-defender-XXXXXX").string();
+        require(::mkdtemp(name.data()), "mkdtemp failed");
+        path = name;
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+void test_dos(const fs::path &program) {
+    TempDir temp;
+    const auto game = temp.path / "game", cd = temp.path / "cd", state = temp.path / "state";
+    fs::create_directory(game);
+    fs::create_directory(cd);
+    fs::copy_file(program, game / "Probe.com");
+    std::ofstream(game / "Pilot.Dat") << "A";
+    std::ofstream(cd / "Test.bin") << "D";
+    Drive drive(game, state, cd);
+    require(drive.resolve("pilot.dat") == "C:\\F14GOLD\\PILOT.DAT", "DOS working directory");
+    const int file = drive.open("PILOT.DAT", 2);
+    require(::write(file, "B", 1) == 1, "write failed");
+    ::close(file);
+    require(std::ifstream(game / "Pilot.Dat").get() == 'A', "modified the original");
+    require(drive.load("pilot.dat").at(0) == 'B', "state file not visible");
+    require(drive.load("d:/test.bin").at(0) == 'D', "CD not visible");
+    for (auto path : {"D:\\test.bin", "..\\bad.txt", "C:\\bad.txt"}) {
+        try {
+            ::close(drive.create(path, false));
+            throw std::runtime_error("write escaped the state directory");
+        } catch (const DosError &error) {
+            require(error.code == 5, "unexpected DOS error");
+        }
+    }
+
+    Machine machine(drive, {});
+    machine.start("PROBE.COM", "");
+    machine.run_until(10000);
+    require(!machine.exited() && machine.video_mode() == 0x13, "DOS or EMS probe failed");
+    machine.move_mouse(.75, .75);
+    machine.mouse_button(0, true);
+    machine.run_until(20000);
+    require(machine.exited() && !machine.exit_code(), "mouse callback or register restore failed");
+}
+
+void test_sound() {
+    SoundBlaster card;
+    card.out(0x226, 1);
+    card.out(0x226, 0);
+    require(card.in(0x22e) == 0x80 && card.in(0x22a) == 0xaa, "DSP reset");
+    // DMA channel 3, two bytes starting at offset one, 10 kHz.
+    card.out(0x0b, 0x4b);
+    card.out(0x0c, 0);
+    card.out(6, 1);
+    card.out(6, 0);
+    card.out(7, 1);
+    card.out(7, 0);
+    card.out(0x0a, 3);
+    for (auto byte : {0xd1, 0x40, 156, 0x14, 1, 0})
+        card.out(0x22c, byte);
+    constexpr std::uint8_t samples[]{128, 255, 0};
+    card.advance(125, samples);
+    require(!card.irq(), "early interrupt");
+    card.advance(250, samples);
+    require(card.irq(), "missing DMA interrupt");
+    card.in(0x22e);
+    require(!card.irq(), "interrupt not acknowledged");
+    auto audio = card.take_audio();
+    require(audio.size() == 12 && audio[0] > 0 && audio[6] < 0 && !audio[11], "PCM playback");
+}
+
+// Optional integration test. The supplied Steam files stay outside the build.
+void test_steam(const fs::path &game) {
+    TempDir temp;
+    Drive drive(game / "F14GOLD", temp.path, game / "CD");
+    Machine machine(drive, {.start_time = 788918400});
+    machine.start("F14.COM", "");
+    bool audible = false;
+    std::uint64_t time = 0;
+    auto run = [&](unsigned ms) {
+        const auto end = time + ms * 1000u;
+        while (time < end) {
+            time = std::min(time + Vga::frame_us, end);
+            machine.run_until(time);
+            require(!machine.exited(), "game exited unexpectedly");
+            auto audio = machine.take_audio();
+            audible |= std::ranges::any_of(audio, [](auto s) { return s > 100 || s < -100; });
+        }
+    };
+    auto key = [&](const char *name) {
+        auto scan = key_by_name(name).value();
+        machine.key(scan, true);
+        run(100);
+        machine.key(scan, false);
+    };
+    run(2300);
+    require(machine.program().ends_with("\\PLAYFLC.EXE"), "intro missing");
+    key("esc");
+    run(3000);
+    require(machine.program().ends_with("\\F.EXE") && machine.video_mode() == 0x13, "menu missing");
+    require(audible, "silent intro and menu");
+    machine.move_mouse(284. / 320, 138. / 200);
+    machine.mouse_button(0, true);
+    run(150);
+    machine.mouse_button(0, false);
+    run(1500);
+    key("t");
+    run(10000);
+    require(machine.program().ends_with("\\F14.EXE") && machine.video_mode() == 0x13,
+            "flight missing");
+    auto green = [&] {
+        return std::ranges::count_if(machine.pixels(), [](auto p) {
+            return (p & 0x00ff00) >= 0x008000 && (p & 0xff00ff) == 0;
+        });
+    };
+    require(green() > 500, "cockpit displays missing");
+    key("f2");
+    run(1800);
+    require(green() < 500, "view did not change");
+}
+} // namespace
+
+int main(int argc, char **argv) try {
+    require(argc == 3, "expected --probe FILE or --steam DIR");
+    if (std::string_view(argv[1]) == "--steam")
+        test_steam(argv[2]);
+    else {
+        test_dos(argv[2]);
+        test_sound();
+    }
+    return 0;
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

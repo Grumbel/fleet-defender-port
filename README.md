@@ -1,0 +1,83 @@
+<!--
+SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Fleet Defender Gold for Linux
+
+Run the Steam edition from the checkout with Nix.
+
+```sh
+nix run .
+```
+
+The port looks in `~/games/SteamLibrary/steamapps/common/Fleet Defender`.
+To use another installation, pass the directory containing both `F14GOLD`
+and `CD`.
+
+```sh
+nix run . -- --skip-intro "/path/to/Fleet Defender"
+```
+
+Press **Esc** during the intro to reach the menu. Choose **Scramble**
+(**S**), then **Take Off** (**T**) to fly with the default settings.
+**F2** changes the view. **Alt+Enter** toggles fullscreen.
+
+Use `--fullscreen` to start fullscreen, `--mute` for silent playback, and
+`--help` for all options. The resizable window corrects the VGA picture
+to 4:3 by default. Use `--square-pixels` for 16:10.
+
+Game files are read at runtime and stay outside the Nix store. Saves and
+files opened for writing go to `$XDG_STATE_HOME/fleet-defender-port`
+(default `~/.local/state/fleet-defender-port`). Those copies take precedence
+over the Steam originals. Use `--state-dir DIR` with a fresh directory
+to start a separate profile.
+
+## What runs
+
+The Linux executable uses the real-mode runtime adapted from the
+JetFighter port. Unicorn runs the original x86 instructions. The host
+implements the DOS and BIOS services, expanded memory, VGA, timers,
+keyboard, mouse and sound hardware used by the game. SDL3 handles the
+window, input and audio. No external DOSBox installation is needed.
+
+`F14.COM` starts in `C:\F14GOLD`, with the CD mounted read-only as
+`D:` (label `FD`). It calls `PLAYFLC.EXE` for the movie, `F.EXE` for
+the menus and `F14.EXE` for the simulator. The original software
+renderer draws the flight. Native OpenGL and VR are future work.
+
+The tested path on x86-64 Linux covers the intro, menus, Scramble,
+cockpit and view changes. Campaigns, full missions and physical joystick
+calibration remain unverified. Sound support targets the Steam edition's
+AdLib and 8-bit Sound Blaster driver. The Windows multimedia extras are
+outside this runtime.
+
+## Build and test
+
+`nix flake check` builds the port and runs the standalone tests, including
+a small DOS program assembled with NASM. To include the local Steam
+integration test, use the development shell.
+
+```sh
+nix develop
+cmake -S . -B build \
+  -DFD_GAME_DIR="$HOME/games/SteamLibrary/steamapps/common/Fleet Defender"
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The integration test uses a temporary state directory. It checks audio,
+clicks Scramble, takes off and changes the view. To inspect the VGA
+output of a similar run, capture a frame after 12 emulated seconds.
+
+```sh
+nix run . -- --headless --skip-intro --state-dir "$(mktemp -d)" \
+  --key 1600:s --key 2800:t --screenshot 12000:/tmp/cockpit.png --run-ms 12000
+```
+
+## Licensing
+
+The port is distributed under GPL-3.0-or-later. See [LICENSE](LICENSE).
+The [bitmap font](third_party/font8x8/README.md) and
+[Nuked OPL3](third_party/nuked-opl3/README.md) retain their own notices.
+The original game is supplied separately by the player.
