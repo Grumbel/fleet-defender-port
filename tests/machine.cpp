@@ -95,7 +95,11 @@ void test_dos(const fs::path &program) {
     require(!machine.exited() && machine.video_mode() == 0x13, "DOS or EMS probe failed");
     machine.move_mouse(.75, .75);
     machine.mouse_button(0, true);
-    machine.run_until(20000);
+    constexpr auto edge = Vga::next_retrace(0);
+    machine.run_until(edge - 10);
+    require(!machine.exited() && machine.read(0xa0000, 1)[0] == 0, "early VGA retrace");
+    machine.run_until(edge + 100);
+    require(machine.read(0xa0000, 1)[0] == 42, "missed VGA retrace");
     require(machine.exited() && !machine.exit_code(), "mouse callback or register restore failed");
 }
 

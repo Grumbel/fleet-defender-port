@@ -77,7 +77,16 @@ org 100h
     mov cx, 3
     mov dx, mouse
     int 33h
+    ; The mouse interrupt arrives while polling vertical retrace.
     mov bx, 1234h
+    mov dx, 03dah
+.retrace:
+    in al, dx
+    test al, 8
+    jz .retrace
+    mov ax, 0a000h
+    mov es, ax
+    mov byte [es:0], 42
 .wait:
     cmp byte [seen], 0
     je .wait

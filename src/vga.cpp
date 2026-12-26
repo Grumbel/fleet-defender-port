@@ -162,9 +162,9 @@ std::uint8_t Vga::in(std::uint16_t port, std::uint64_t now_us) {
         attr_data_ = false;
         // 449 lines of 31.8 us; 400 are displayed and retrace is at 412.
         const unsigned phase = now_us % frame_us;
-        const unsigned line = phase * 449 / frame_us;
-        const bool hblank = (phase * 449ull % frame_us) > frame_us * 4ull / 5;
-        return (line >= 400 || hblank ? 1 : 0) | (line >= 412 && line < 420 ? 8 : 0);
+        const unsigned line = phase * lines / frame_us;
+        const bool hblank = (phase * lines % frame_us) > frame_us * 4ull / 5;
+        return (line >= 400 || hblank ? 1 : 0) | (line >= retrace_line && line < 420 ? 8 : 0);
     }
     default:
         return 255;

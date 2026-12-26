@@ -302,6 +302,27 @@ void Machine::on_block(std::uint64_t address, std::uint32_t size) {
         uc_emu_stop(uc_);
         return;
     }
+    // F14 waits for the next simulation tick by repeatedly reading
+    // an IRQ-maintained counter. Once a full iteration has branched
+    // back, it cannot change the result before the next interrupt.
+    if (address == 0x40eab && last_block_ == 0x40eb0 && last_size_ == 16 && cycles_ < budget_ &&
+        program_.ends_with("\\F14.EXE")) {
+        constexpr std::uint8_t loop[]{0x9a, 0x20, 0x06, 0xde, 0x0a, // call timer
+                                      0x2b, 0x06, 0x3e, 0x52,       // sub ax, [523e]
+                                      0xa3, 0xd2, 0x51,             // mov [51d2], ax
+                                      0xa1, 0xd2, 0x51,             // mov ax, [51d2]
+                                      0x39, 0x06, 0xe4, 0x51,       // cmp [51e4], ax
+                                      0x77, 0xeb};                  // ja loop
+        constexpr std::uint8_t jump[]{0xea, 0x01, 0x0d, 0x45, 0x6d};
+        constexpr std::uint8_t timer[]{0x2e, 0xa1, 0x59, 0, 0xcb};
+        if (std::ranges::equal(loop, std::span(memory_ + address, sizeof(loop))) &&
+            std::ranges::equal(jump, std::span(memory_ + 0xb400, sizeof(jump))) &&
+            std::ranges::equal(timer, std::span(memory_ + 0x6e151, sizeof(timer)))) {
+            // Call, far jump, read/return and comparison cost 2+2+2+6.
+            // Execute the last partial iteration normally at the edge.
+            cycles_ += (budget_ - cycles_ - 1) / 12 * 12;
+        }
+    }
     last_block_ = std::uint32_t(address);
     last_size_ = size;
     // Average real-mode instruction length, close enough for pacing.
@@ -549,8 +570,26 @@ void Machine::port_out(std::uint32_t port, int size, std::uint32_t value) {
 }
 
 std::uint8_t Machine::port_in8(std::uint16_t port) {
-    if (vga_.handles_port(port))
-        return vga_.in(port, now_us());
+    if (vga_.handles_port(port)) {
+        auto value = vga_.in(port, now_us());
+        // IN AL,DX / TEST AL,8 / JZ $-3. Only this exact loop ignores
+        // horizontal blanking and has no other effects between reads.
+        constexpr std::uint8_t poll[]{0xec, 0xa8, 8, 0x74, 0xfb};
+        if (port == 0x3da && !(value & 8) && last_size_ == sizeof(poll) &&
+            last_block_ <= 0xa0000 - sizeof(poll) &&
+            std::ranges::equal(poll, std::span(memory_ + last_block_, sizeof(poll)))) {
+            auto edge = Vga::next_retrace(now_us());
+            auto ticks = (edge * Pit::frequency + 999999) / 1000000 - clock_;
+            auto scaled = ticks * config_.cycles_per_ms * 1000ull;
+            if (scaled > cycle_fraction_ && budget_) {
+                // Charge whole two-cycle iterations, leaving the read
+                // which sees retrace or crosses an IRQ to the guest.
+                auto before = (scaled - cycle_fraction_ - 1) / Pit::frequency;
+                cycles_ += std::min<std::uint64_t>(before, budget_ - 1) / 2 * 2;
+            }
+        }
+        return value;
+    }
     if ((port >= 0x40 && port <= 0x43) || port == 0x61)
         return pit_.in(port);
     if (sound_.handles(port))

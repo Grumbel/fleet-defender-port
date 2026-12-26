@@ -65,6 +65,12 @@ class Vga {
 
     static constexpr unsigned frame_us = 14286; // 70 Hz
 
+    static constexpr unsigned lines = 449, retrace_line = 412;
+    static constexpr std::uint64_t next_retrace(std::uint64_t now) {
+        auto edge = now - now % frame_us + (retrace_line * frame_us + lines - 1) / lines;
+        return now < edge ? edge : edge + frame_us;
+    }
+
   private:
     std::uint32_t rgb(unsigned index) const;
     bool chain4() const { return seq_[4] & 8; }
