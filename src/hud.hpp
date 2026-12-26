@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -18,12 +20,13 @@ struct Stroke {
     std::vector<unsigned> pixels() const;
 };
 
+struct DialPixel {
+    unsigned offset;
+    std::uint8_t color;
+};
+
 struct Needle {
     Stroke stroke;
-    struct DialPixel {
-        unsigned offset;
-        std::uint8_t color;
-    };
     std::vector<DialPixel> under;
 };
 
@@ -41,5 +44,25 @@ struct Hud {
 
   private:
     void dot(Port port, int x, int y, std::uint8_t color);
+};
+
+struct AttitudeDisplay {
+    struct Point {
+        int x, y;
+    };
+    struct Quad {
+        std::array<Point, 4> corners;
+        std::uint8_t color;
+    };
+    struct Ring {
+        Point center;
+        int radius;
+        std::uint8_t color;
+    };
+    std::uint8_t background;
+    std::vector<Quad> faces;
+    std::optional<Ring> ring;
+    std::vector<DialPixel> pixels;
+    Hud marks;
 };
 } // namespace fd

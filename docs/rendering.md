@@ -191,6 +191,10 @@ viewport or an unrecognized draw falls back to VGA.
 | 1f58c, 17862 | Begin the forward HUD and check its result at the far return |
 | b247, b22b | Read clipped line endpoints and individual points |
 | b1b4, b149 | Read HUD labels and sprites |
+| 44bfb | Read the attitude display background at the port clear |
+| 44d0a, 44d84, 44dfe | Capture the two moving cues and the horizon polygon |
+| 44e06, 44f2f | Save the filled page and check the completed markings |
+| 45951, 45956 | Record the ring parameters and the range of dots drawn |
 | 24290 | Apply cockpit window and instrument copy masks in presentation order |
 | 1e2cb | Publish the completed frame after the simulator copies the view to VGA |
 
@@ -324,6 +328,31 @@ color at presentation time. OpenGL draws the needles and HUD lines as
 quads with antialiased edges. Text and sprite runs retain square edges.
 The cockpit mask and subsequent software graphics clip the HUD.
 
+### Pilot attitude display
+
+The display dispatcher at 19aa9 selects the instrument port through
+DS:[8994]. The attitude routine at 44b0e clears that port and draws
+three quadrilaterals. It divides signed pitch at DS:[247c] by 182 to
+offset the horizon and rotates the vertices using roll at DS:[247e].
+Each polygon call passes the port, vertex count, offset of the signed
+X and Y pairs and ink. The host adds the port origin to the rotated
+points. OpenGL interpolates four signed edge functions over each
+polygon's bounding rectangle to antialias the edges at window resolution.
+
+The host snapshots the filled page before the lines, points and labels.
+It replays these markings with the HUD decoder and compares the resulting
+page byte for byte with the simulator. A mismatch keeps the VGA display.
+The optional ring uses the point plotter at 1a848. After checking its
+dots, OpenGL draws an ellipse with the same seven-eighths vertical
+scale. The observed radius is 14 VGA pixels.
+
+The copy list at offset 917c clips the display to the bezel. The forward
+view starts at (119, 138). At 175a2 the simulator checks DS:[363e] and
+selects 54 rows (4,345 pixels) when the bottom strip is reserved or
+57 rows (4,561 pixels) otherwise. Looking down moves the origin to
+(119, 27). Only pixels still matching the completed display receive
+the attitude layer, so later messages stay visible.
+
 ### Compositing and color
 
 The offscreen page segment is DS:[1ea0]. DS:[c978] holds the far pointer
@@ -340,7 +369,7 @@ palette index and coverage channel. This pass uses the guest sorting
 trees without a depth test. The final pass applies the live VGA palette.
 The indexed layer can be reused between simulator frames while the
 host updates the screen and palette. The raster texture's alpha channel
-selects native scenery, indexed cockpit art or opaque VGA. Outside
+selects native scenery, the attitude display, indexed cockpit art or opaque VGA. Outside
 the window, a matching PIC pixel uses the live palette. Changes from
 the panel artwork retain the simulator's color except where a verified
 needle restores the dial face.
@@ -356,7 +385,7 @@ needle restores the dial face.
   uses the original PCX texel indices and the dynamic palette.
 
 The live path still runs both rasterizers. Radar displays, warning lights
-and the attitude indicator still use VGA. The optional Steam test places the
+and the navigation display still use VGA. The optional Steam test places the
 camera over cell (30, 42) in USAN01 to exercise the terrain pass and
 compares 256 heights and 225 tile IDs with the guest scratch grid.
 

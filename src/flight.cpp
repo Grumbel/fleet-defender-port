@@ -13,6 +13,9 @@ constexpr unsigned sky = 0x8110, sky_low = 0x8262, rotate_sky = 0x1eee2, sky_don
 constexpr unsigned grid = 0x99eb, face = 0x87ae, second_face = 0x8924, terrain_done = 0xd6da;
 constexpr unsigned masked_copy = 0x24290;
 constexpr unsigned hud_start = 0x1f58c, hud_end = 0x17862;
+constexpr unsigned attitude_clear = 0x44bfb, left_cue = 0x44d0a, right_cue = 0x44d84,
+                   horizon = 0x44dfe, markings = 0x44e06;
+constexpr unsigned ring_start = 0x45951, ring_end = 0x45956, attitude_end = 0x44f2f;
 constexpr unsigned line = 0xb247, point = 0xb22b, label = 0xb1b4, sprite = 0xb149;
 
 using Bytes = std::span<const std::uint8_t>;
@@ -35,10 +38,11 @@ bool full_width(Bytes viewport, int height) {
 
 FlightCapture::FlightCapture(Machine &m, const Assets &a, bool verify)
     : machine(m), assets(a), verify(verify) {
-    constexpr unsigned locations[]{start_view, sky,         sky_low,     rotate_sky,   sky_done,
-                                   grid,       face,        second_face, terrain_done, draw,
-                                   finish,     masked_copy, present,     hud_start,    hud_end,
-                                   line,       point,       label,       sprite};
+    constexpr unsigned locations[]{
+        start_view,  sky,          sky_low,  rotate_sky, sky_done,    grid,           face,
+        second_face, terrain_done, draw,     finish,     masked_copy, present,        hud_start,
+        hud_end,     line,         point,    label,      sprite,      attitude_clear, left_cue,
+        right_cue,   horizon,      markings, ring_start, ring_end,    attitude_end};
     hooks.reserve(std::size(locations));
     try {
         machine.check(uc_ctl_flush_tb(machine.uc_));
@@ -81,7 +85,7 @@ void FlightCapture::callback(uc_engine *, std::uint64_t pc, std::uint32_t, void 
 }
 
 void FlightCapture::observe(unsigned pc) {
-    if (!drawing_hud && (pc == point || pc == label || pc == sprite))
+    if (!overlay && (pc == point || pc == label || pc == sprite))
         return;
     auto &m = machine;
     if (!m.program().ends_with("\\F14.EXE") || m.video_mode() != 0x13) {
@@ -93,7 +97,8 @@ void FlightCapture::observe(unsigned pc) {
     if (pc == start_view) {
         active = false;
         pending = {};
-        drawing_hud = false;
+        attitude_page.clear();
+        overlay = nullptr;
         pitch = 0;
         rows.clear();
         world = nullptr;
@@ -110,7 +115,7 @@ void FlightCapture::observe(unsigned pc) {
     }
     if (pc == present) {
         displayed = {};
-        if (active && !drawing_hud && !pending.after.empty() && !pending.scene.batches.empty() &&
+        if (active && !overlay && !pending.after.empty() && !pending.scene.batches.empty() &&
             (!pending.panel || std::ranges::find(pending.window, 1) != pending.window.end())) {
             displayed = std::move(pending);
             displayed.serial = ++completed;
@@ -126,17 +131,26 @@ void FlightCapture::observe(unsigned pc) {
         // The padlock camera renders its HUD to a separate rotated page.
         if (pending.panel && Machine::linear(m.peek16(sp + 2), m.peek16(sp)) == hud_end) {
             track_changes(true);
-            drawing_hud = true;
+            overlay = &pending.hud;
         }
         return;
     }
     case hud_end:
-        if (drawing_hud)
+        if (overlay == &pending.hud)
             finish_hud();
         return;
+    case attitude_clear:
+    case left_cue:
+    case right_cue:
+    case horizon:
+    case markings:
+    case ring_start:
+    case ring_end:
+    case attitude_end:
+        return capture_attitude(ds, pc);
     case point:
     case line:
-        if (drawing_hud || (pc == line && pending.panel))
+        if (overlay || (pc == line && pending.panel))
             capture_stroke(pc == point);
         return;
     case label:
@@ -179,7 +193,7 @@ void FlightCapture::observe(unsigned pc) {
     bool nested = m.peek16(ds + 0x74) != 0;
     if (pc == draw)
         begin_object(ds, ctx, nested);
-    else
+    else if (pc == finish)
         end_object(ctx, nested);
 }
 
@@ -210,7 +224,7 @@ void FlightCapture::start_camera(unsigned ds) {
 // CX:DX. The driver keeps the port origin and current ink in its CS.
 void FlightCapture::capture_stroke(bool single) {
     auto &m = machine;
-    if (!drawing_hud) {
+    if (!overlay) {
         // Four dial routines restore the dial face, draw a needle and
         // blit the rectangle to VGA. Identify them by the far return
         // above the saved registers and line clipper's two returns.
@@ -227,8 +241,8 @@ void FlightCapture::capture_stroke(bool single) {
     int ax = x + m.reg(UC_X86_REG_AX), by = y + m.reg(UC_X86_REG_BX);
     Stroke stroke{ax, by, single ? ax : x + m.reg(UC_X86_REG_CX),
                   single ? by : y + m.reg(UC_X86_REG_DX), state[10]};
-    if (drawing_hud)
-        pending.hud.strokes.push_back(stroke);
+    if (overlay)
+        overlay->strokes.push_back(stroke);
     else {
         Needle needle{stroke, {}};
         for (auto i : stroke.pixels())
@@ -254,16 +268,16 @@ void FlightCapture::capture_bitmap(unsigned ds, bool text) {
         auto fonts = 16u * m.peek16(driver + 0x19b8) + 0x630;
         if (fonts >= 0xa0000)
             return;
-        pending.hud.text(port, x, y, context[12], m.read(ds + source, 256),
-                         Bytes(m.memory_ + fonts, 0xa0000 - fonts), word(context, 16));
+        overlay->text(port, x, y, context[12], m.read(ds + source, 256),
+                      Bytes(m.memory_ + fonts, 0xa0000 - fonts), word(context, 16));
     } else if (source && 16u * source < 0xa0000) {
         auto address = 16u * source;
-        pending.hud.sprite(port, x, y, Bytes(m.memory_ + address, 0xa0000 - address));
+        overlay->sprite(port, x, y, Bytes(m.memory_ + address, 0xa0000 - address));
     }
 }
 
 void FlightCapture::finish_hud() {
-    drawing_hud = false;
+    overlay = nullptr;
     auto &m = machine;
     auto expected = pending.after;
     pending.hud.rasterize(expected);
@@ -288,6 +302,67 @@ void FlightCapture::finish_hud() {
     pending.after = std::move(actual);
 }
 
+// The attitude indicator fills its own port on the flight page. Read
+// the rotated corners before the polygon driver clips them to the port.
+void FlightCapture::capture_attitude(unsigned ds, unsigned pc) {
+    auto &m = machine;
+    if (!pending.panel)
+        return;
+    auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+    if (pc == attitude_clear) {
+        auto view = m.peek16(ds + 0xae94);
+        if ((view != 0 && view != 3) || m.peek16(ds + 0x1c76) != 0)
+            return;
+        pending.attitude.emplace().background = m.peek8(sp + 10);
+        ring_first = ring_last = 0;
+        return;
+    }
+    if (!pending.attitude)
+        return;
+    auto &display = *pending.attitude;
+    if (pc == left_cue || pc == right_cue || pc == horizon || pc == ring_start) {
+        auto port = ds + m.peek16(sp);
+        int x = m.peek16(port + 2), y = m.peek16(port + 4);
+        if (pc == ring_start) {
+            display.ring = AttitudeDisplay::Ring{
+                {x + m.peek16(sp + 2), y + m.peek16(sp + 4)}, m.peek16(sp + 6), m.peek8(sp + 8)};
+            ring_first = display.marks.strokes.size();
+        } else {
+            if (m.peek16(sp + 2) != 4)
+                throw std::runtime_error("invalid attitude polygon");
+            unsigned src = ds + m.peek16(sp + 4);
+            AttitudeDisplay::Quad quad;
+            quad.color = m.peek8(sp + 6);
+            for (auto &p : quad.corners) {
+                p = {x + std::int16_t(m.peek16(src)), y + std::int16_t(m.peek16(src + 2))};
+                src += 4;
+            }
+            display.faces.push_back(quad);
+        }
+    } else if (pc == markings) {
+        attitude_page = m.read(buffer, 320 * 200);
+        overlay = &display.marks;
+    } else if (pc == ring_end) {
+        ring_last = display.marks.strokes.size();
+    } else if (pc == attitude_end) {
+        overlay = nullptr;
+        display.marks.rasterize(attitude_page);
+        auto actual = m.read(buffer, 320 * 200);
+        auto &strokes = display.marks.strokes;
+        if (attitude_page != actual || display.faces.size() != 3 ||
+            (display.ring && (ring_first >= ring_last || ring_last > strokes.size()))) {
+            pending.attitude.reset();
+            if (verify)
+                throw std::runtime_error("attitude display mismatch");
+            m.log_once("unrecognized attitude display, retaining VGA overlay");
+            return;
+        }
+        // Verify the exact VGA dots before substituting the analytic ring.
+        if (display.ring)
+            strokes.erase(strokes.begin() + ring_first, strokes.begin() + ring_last);
+    }
+}
+
 // The cockpit blitter copies selected runs from the offscreen page.
 // Instrument runs can overlap the main mask and take priority over it.
 void FlightCapture::copy_mask() {
@@ -304,7 +379,15 @@ void FlightCapture::copy_mask() {
     unsigned base = 16u * word(args, 6);
     if (base + 65536 > 0xa0000)
         throw std::runtime_error("invalid cockpit mask segment");
-    apply_mask(Bytes(m.memory_ + base, 65536).subspan(offset), pending.window, outside);
+    auto runs = Bytes(m.memory_ + base, 65536).subspan(offset);
+    apply_mask(runs, pending.window, outside);
+    if (pending.attitude && offset == 0x917c && !attitude_page.empty()) {
+        std::vector<std::uint8_t> mask(320 * 200);
+        apply_mask(runs, mask, true);
+        for (unsigned i = 0; i < mask.size(); ++i)
+            if (mask[i])
+                pending.attitude->pixels.push_back({i, attitude_page[i]});
+    }
 }
 
 // Between native passes, retain software effects until another captured

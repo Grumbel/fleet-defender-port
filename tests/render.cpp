@@ -167,6 +167,26 @@ void check_instruments() {
     if (sample(40, 170) != palette[3] || sample(44, 174, 0, 2) != palette[1] ||
         glGetError() != GL_NO_ERROR)
         throw std::runtime_error("covered needle did not retain VGA pixels");
+
+    // Clip a tilted horizon to the instrument opening. One pixel is
+    // covered by a later VGA draw and one is outside the copy mask.
+    auto &display = frame.attitude.emplace();
+    display.background = 2;
+    for (unsigned y = 150; y <= 190; ++y)
+        for (unsigned x = 130; x <= 190; ++x)
+            if (x != 130 || y != 150)
+                display.pixels.push_back({320 * y + x, std::uint8_t(x == 131 && y == 150 ? 2 : 1)});
+    display.faces.push_back({{{{120, 140}, {200, 140}, {200, 190}, {120, 150}}}, 3});
+    display.ring = AttitudeDisplay::Ring{{160, 170}, 8, 1};
+    display.marks.strokes.push_back({135, 180, 145, 180, 3});
+    draw(false);
+    if (sample(130, 150) != palette[1] || sample(131, 150) != palette[1] ||
+        sample(140, 170) != palette[2] || sample(180, 170) != palette[3] ||
+        sample(140, 180) != palette[3])
+        throw std::runtime_error("attitude mask, horizon or marks");
+    if (sample(168, 170) != palette[1] || sample(160, 177) != palette[1] ||
+        sample(160, 178) != palette[2] || glGetError() != GL_NO_ERROR)
+        throw std::runtime_error("attitude ring aspect ratio");
 }
 } // namespace
 

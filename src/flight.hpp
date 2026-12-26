@@ -17,6 +17,7 @@ struct FlightFrame {
     unsigned area() const { return width * height; }
     Scene scene;
     Hud hud;
+    std::optional<AttitudeDisplay> attitude;
     std::vector<Needle> needles;
     unsigned hud_pixels = 0;
     std::vector<std::uint8_t> background, after;
@@ -64,7 +65,10 @@ class FlightCapture {
     std::set<unsigned> checked_pages;
     Machine &machine;
     const Assets &assets;
-    bool verify, active = false, drawing_hud = false;
+    bool verify, active = false;
+    Hud *overlay = nullptr;
+    std::vector<std::uint8_t> attitude_page;
+    unsigned ring_first = 0, ring_last = 0;
     unsigned buffer = 0, completed = 0;
     std::vector<uc_hook> hooks;
     FlightFrame pending, displayed;
@@ -78,6 +82,7 @@ class FlightCapture {
     void capture_stroke(bool point);
     void capture_bitmap(unsigned ds, bool text);
     void finish_hud();
+    void capture_attitude(unsigned ds, unsigned pc);
     void sky_row(unsigned ds, bool doubled);
     void project_sky(unsigned ds);
     void terrain_grid(unsigned ds);

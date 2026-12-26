@@ -22,6 +22,7 @@ uniform vec2 scale;
 uniform bool composite;
 out vec3 uvColor;
 out vec2 screenUV;
+out float fourthEdge;
 flat out ivec3 surface;
 void main() {
     if (composite) {
@@ -31,6 +32,7 @@ void main() {
         return;
     }
     if (material.z <= -3.0) {
+        fourthEdge = position.z;
         screenUV = position.xy / vec2(320,200);
         gl_Position = vec4(screenUV * vec2(2,-2) + vec2(-1,1), 0, 1);
     } else if (nearPlane > 0.0) {
@@ -57,6 +59,7 @@ uniform int paletteRow;
 uniform bool composite;
 in vec3 uvColor;
 in vec2 screenUV;
+in float fourthEdge;
 flat in ivec3 surface;
 out vec4 color;
 
@@ -72,7 +75,7 @@ void main() {
         vec4 base = texture(raster, vec2(uvColor.x, 1.0-uvColor.y));
         if (base.a > 0.75 || nearPlane == 0.0)
             color = base;
-        else if (base.a > 0.25)
+        else if (base.a > 0.125)
             color = texelFetch(palettes, ivec2(int(round(base.r * 255.0)), paletteRow), 0);
         else {
             int index = lookup(texture(geometry, uvColor.xy).rg, base);
@@ -81,15 +84,27 @@ void main() {
         return;
     }
     if (surface.z <= -3) {
-        // A stroke's local X runs along the segment, Y across it.
-        // Keep bitmap spans square. Antialias the vector edges over
-        // one framebuffer pixel even on non-square VGA displays.
-        vec2 edge = abs(uvColor.xy) - vec2(uvColor.z,0);
-        vec2 aa = max(fwidth(uvColor.xy),vec2(0.0001));
-        vec2 coverage = clamp(0.5 + (0.5 - edge) / aa, 0.0, 1.0);
-        float alpha = surface.y == 1 ? 1.0 : min(coverage.x,coverage.y);
+        float alpha = 1.0;
+        if (surface.y == 3) {
+            // Each component is positive on the inside of one edge.
+            vec4 d = vec4(uvColor, fourthEdge);
+            vec4 a = clamp(0.5 + d / max(fwidth(d), vec4(0.0001)), 0.0, 1.0);
+            alpha = min(min(a.x, a.y), min(a.z, a.w));
+        } else if (surface.y == 2) {
+            float d = length(uvColor.xy) - uvColor.z;
+            alpha = clamp(0.5 + (0.5 - abs(d)) / max(fwidth(d), 0.0001), 0.0, 1.0);
+        } else if (surface.y == 0) {
+            // A stroke's local X runs along the segment, Y across it.
+            // Bitmap spans keep full coverage. Antialias vector edges
+            // over one framebuffer pixel even on non-square displays.
+            vec2 edge = abs(uvColor.xy) - vec2(uvColor.z,0);
+            vec2 aa = max(fwidth(uvColor.xy),vec2(0.0001));
+            vec2 coverage = clamp(0.5 + (0.5 - edge) / aa, 0.0, 1.0);
+            alpha = min(coverage.x,coverage.y);
+        }
         float layer = texture(raster, screenUV).a;
-        if (surface.z == -3 && layer > 0.25) discard;
+        if (surface.z == -3 && layer > 0.125) discard;
+        if (surface.z == -5 && (layer < 0.125 || layer > 0.375)) discard;
         color = vec4(texelFetch(palettes,ivec2(surface.x,paletteRow),0).rgb, alpha);
         return;
     }
@@ -121,9 +136,11 @@ void main() {
 }
 )";
 
+enum class Instrument { hud = -3, needle = -4, attitude = -5 };
+
 // A screen-space quad gives diagonal strokes a constant width in
 // original pixels without relying on driver-specific wide GL lines.
-void append_stroke(std::vector<DrawVertex> &vertices, const Stroke &stroke, bool needle) {
+void append_stroke(std::vector<DrawVertex> &vertices, const Stroke &stroke, Instrument layer) {
     float dx = stroke.x1 - stroke.x0, dy = stroke.y1 - stroke.y0;
     float length = std::hypot(dx, dy);
     float c = length ? dx / length : 1, s = length ? dy / length : 0;
@@ -134,7 +151,57 @@ void append_stroke(std::vector<DrawVertex> &vertices, const Stroke &stroke, bool
         float across = k >= 2 ? padding : -padding;
         vertices.push_back({{x + c * along - s * across, y + s * along + c * across, 0},
                             {along, across, length / 2},
-                            {float(stroke.color), float(stroke.bitmap), needle ? -4.f : -3.f}});
+                            {float(stroke.color), float(stroke.bitmap), float(layer)}});
+    }
+}
+
+void append_face(std::vector<DrawVertex> &vertices, const AttitudeDisplay::Quad &face) {
+    // Interpolate signed edge functions over a padded rectangle. This
+    // smooths the horizon without a seam between the two triangles.
+    auto &p = face.corners;
+    int left = p[0].x, right = left, top = p[0].y, bottom = top;
+    std::int64_t area = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        auto [x, y] = p[i];
+        auto next = p[(i + 1) % 4];
+        area += std::int64_t(x) * next.y - std::int64_t(y) * next.x;
+        left = std::min(left, x);
+        right = std::max(right, x);
+        top = std::min(top, y);
+        bottom = std::max(bottom, y);
+    }
+    if (!area)
+        return;
+    for (unsigned k : {0, 1, 2, 0, 2, 3}) {
+        float x = k == 1 || k == 2 ? right + 1 : left - 1;
+        float y = k >= 2 ? bottom + 1 : top - 1;
+        std::array<float, 4> d;
+        for (unsigned i = 0; i < 4; ++i) {
+            auto a = p[i], b = p[(i + 1) % 4];
+            float cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+            d[i] = area > 0 ? cross : -cross;
+        }
+        vertices.push_back({{x + 0.5f, y + 0.5f, d[3]},
+                            {d[0], d[1], d[2]},
+                            {float(face.color), 3, float(Instrument::attitude)}});
+    }
+}
+
+void append_attitude(std::vector<DrawVertex> &vertices, const AttitudeDisplay &display) {
+    for (auto &face : display.faces)
+        append_face(vertices, face);
+    for (auto &stroke : display.marks.strokes)
+        append_stroke(vertices, stroke, Instrument::attitude);
+    if (display.ring) {
+        auto [center, radius, color] = *display.ring;
+        for (unsigned k : {0, 1, 2, 0, 2, 3}) {
+            float x = (k == 1 || k == 2 ? 1 : -1) * (radius + 2);
+            float y = (k >= 2 ? 1 : -1) * (radius + 2);
+            // The point plotter subtracts an eighth of each vertical offset.
+            vertices.push_back({{center.x + 0.5f + x, center.y + 0.5f + y * 0.875f, 0},
+                                {x, y, float(radius)},
+                                {float(color), 2, float(Instrument::attitude)}});
+        }
     }
 }
 
@@ -255,7 +322,14 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
     if (frame && width == 320 && height == 200) {
         instruments.reserve(6 * (frame->hud.strokes.size() + frame->needles.size()));
         for (auto &stroke : frame->hud.strokes)
-            append_stroke(instruments, stroke, false);
+            append_stroke(instruments, stroke, Instrument::hud);
+        if (frame->attitude && !frame->attitude->pixels.empty()) {
+            auto &display = *frame->attitude;
+            for (auto [offset, index] : display.pixels)
+                if (pixels[offset] == palette[index])
+                    pixels[offset] = 0x40000000u | (unsigned(display.background) << 16);
+            append_attitude(instruments, display);
+        }
         for (auto &needle : frame->needles) {
             // If another draw has covered the needle since the dial
             // was copied, keep the complete software result instead.
@@ -265,10 +339,11 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
                 continue;
             for (auto [offset, color] : needle.under)
                 pixels[offset] = 0x80000000u | (unsigned(color) << 16);
-            append_stroke(instruments, needle.stroke, true);
+            append_stroke(instruments, needle.stroke, Instrument::needle);
         }
         // Alpha tags the source. Zero selects the projected scene,
-        // half selects indexed PIC artwork and one retains the VGA
+        // a quarter selects the attitude display, half selects
+        // indexed PIC artwork and one retains the VGA
         // overlay, including warning lamps and unsupported HUD modes.
         for (unsigned i = 0; i < pixels.size(); ++i) {
             if (i < frame->after.size() && (!frame->panel || frame->window[i])) {

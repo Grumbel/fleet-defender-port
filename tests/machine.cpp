@@ -220,6 +220,12 @@ void test_steam(const fs::path &game) {
     require(frame->hud_pixels > 300 && frame->hud.glyphs > 10 && frame->hud.sprites &&
                 frame->needles.size() == 4,
             "incomplete pilot instruments");
+    require(frame->attitude && frame->attitude->pixels.size() == 4345 &&
+                frame->attitude->pixels.back().offset / 320 == 191 &&
+                frame->attitude->faces.size() == 3 && frame->attitude->marks.glyphs &&
+                frame->attitude->ring && frame->attitude->ring->radius == 14 &&
+                frame->attitude->ring->center.x == 160 && frame->attitude->ring->center.y == 166,
+            "incomplete attitude display");
     require(!probe.frame()->window[145 * 320 + 160] && probe.frame()->window[60 * 320 + 160] &&
                 !probe.frame()->window[60 * 320 + 85],
             "instrument or canopy overlap");
@@ -236,6 +242,9 @@ void test_steam(const fs::path &game) {
                          frame->hud.strokes,
                          [](const Stroke &s) { return std::abs(s.x1 - s.x0) > 8 && s.y0 != s.y1; }),
             "missing banked HUD lines");
+    require(frame->attitude && frame->attitude->faces.size() == 3, "missing banked display");
+    auto &horizon = frame->attitude->faces.back().corners;
+    require(horizon[2].y != horizon[3].y, "attitude horizon did not bank");
     for (auto weapon : {"1", "2"}) {
         key(weapon);
         run(650);
@@ -253,6 +262,11 @@ void test_steam(const fs::path &game) {
     look("kp1", "CPFBR1.PIC", 162);
     look("kp3", "CPFBL1.PIC", 162);
     look("kp2", "CPFDN1.PIC", 50);
+    frame = probe.frame();
+    require(frame->attitude && frame->attitude->pixels.size() == 4561 &&
+                frame->attitude->pixels.back().offset / 320 == 83 && frame->attitude->ring &&
+                frame->attitude->ring->center.y == 55,
+            "misplaced lower attitude display");
     look("kp5", "CPFTP1.PIC", 150);
     look("'", "CPBTP1.PIC", 139);
     look("kp4", "CPBLT1.PIC", 110);
@@ -263,6 +277,7 @@ void test_steam(const fs::path &game) {
     run(500);
     require(!probe.frame(), "stale geometry on the radar panel");
     look("kp5", "CPBTP1.PIC", 139);
+    require(!probe.frame()->attitude, "stale attitude display in rear seat");
     key("f6");
     run(500);
     frame = probe.frame();
