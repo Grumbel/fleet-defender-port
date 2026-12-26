@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "machine.hpp"
+#include "pacing.hpp"
 #include "png.hpp"
 #include "sdl_host.hpp"
 #include <algorithm>
@@ -9,7 +10,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <optional>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -59,7 +62,9 @@ The default is ~/games/SteamLibrary/steamapps/common/Fleet Defender
   --joystick NAME      use a matching joystick or "none"
   --mute               disable audio output
   --state-dir DIR      store writes here (default $XDG_STATE_HOME/fleet-defender-port)
-  --cycles N           approximate instructions per millisecond (default 18000)
+  --cycles N|max       instructions per ms or adaptive flight speed
+                       (max for interactive OpenGL, otherwise 18000)
+  --stats              log flight timing and render every headless OpenGL update
   --headless           run without a visible window, as fast as possible with a fixed clock
   --run-ms N           stop after N emulated milliseconds
   --key MS:KEY         press a key at MS for 100 milliseconds
@@ -73,7 +78,8 @@ int main(int argc, char **argv) try {
     HostOptions options;
     Machine::Config config;
     fs::path game, state;
-    bool headless = false, skip = false;
+    bool headless = false, skip = false, stats = false;
+    std::optional<bool> adaptive;
     std::uint64_t limit = 0;
     struct Event {
         std::uint16_t key;
@@ -107,9 +113,13 @@ int main(int argc, char **argv) try {
             options.joystick = next();
         else if (arg == "--trace")
             config.trace = true;
-        else if (arg == "--cycles")
-            config.cycles_per_ms = number(next());
-        else if (arg == "--state-dir")
+        else if (arg == "--stats")
+            stats = true;
+        else if (arg == "--cycles") {
+            auto value = next();
+            adaptive = value == "max";
+            config.cycles_per_ms = *adaptive ? Machine::Config{}.cycles_per_ms : number(value);
+        } else if (arg == "--state-dir")
             state = next();
         else if (arg == "--run-ms") {
             limit = number(next()) * 1000ull;
@@ -153,7 +163,11 @@ int main(int argc, char **argv) try {
         host = std::make_unique<SdlHost>(options, machine, drive);
 
     using Clock = std::chrono::steady_clock;
+    const bool auto_speed = adaptive.value_or(options.opengl && !headless);
+    unsigned rate = config.cycles_per_ms;
     auto deadline = Clock::now();
+    FlightTiming timing;
+    unsigned completed = 0;
     for (std::uint64_t time = 0; !machine.exited();) {
         while (!events.empty() && events.begin()->first <= time) {
             auto event = events.extract(events.begin());
@@ -170,11 +184,48 @@ int main(int argc, char **argv) try {
             target = std::min(target, limit);
         if (!events.empty())
             target = std::min(target, events.begin()->first);
+        auto begin = Clock::now();
         machine.run_until(target);
         auto audio = machine.take_audio();
-        if (!headless) {
+        if (!headless)
             host->play(audio);
+        auto draw = Clock::now();
+        if (!headless || (stats && options.opengl))
             host->present(machine);
+        auto end = Clock::now();
+
+        if (auto_speed || stats) {
+            unsigned frames = options.opengl ? host->native_frames() : 0;
+            if (machine.program().ends_with("\\F14.EXE") && (!options.opengl || frames)) {
+                timing.elapsed += target - time;
+                timing.work += end - begin;
+                timing.drawing += end - draw;
+                timing.scenes += frames - completed;
+            } else {
+                timing = {};
+                if (rate != config.cycles_per_ms) {
+                    rate = config.cycles_per_ms;
+                    machine.set_cycles_per_ms(rate);
+                }
+            }
+            completed = frames;
+            if (timing.elapsed >= 500000) {
+                if (stats) {
+                    std::cerr << target / 1000 << " ms, " << rate << " cycles/ms, " << std::fixed
+                              << std::setprecision(1);
+                    if (options.opengl)
+                        std::cerr << timing.fps() << " scenes/s, ";
+                    std::cerr << (timing.load() - timing.render_load()) * 100 << "% guest, "
+                              << timing.render_load() * 100 << "% presentation\n";
+                }
+                if (auto_speed) {
+                    rate = timing.next_rate(rate, config.cycles_per_ms, options.opengl);
+                    machine.set_cycles_per_ms(rate);
+                }
+                timing = {};
+            }
+        }
+        if (!headless) {
             deadline += std::chrono::microseconds(target - time);
             deadline = std::max(deadline, Clock::now() - std::chrono::milliseconds(100));
             std::this_thread::sleep_until(deadline);

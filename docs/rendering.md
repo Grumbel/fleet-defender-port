@@ -212,6 +212,21 @@ the parent returns, the native traversal inserts each child at its op 2
 command. This preserves the order of the body, stores and markings even
 when some slots are empty.
 
+### Flight timing
+
+The loop at 40eab waits for the timer at 6e151 to advance by at least
+DS:[51e4] ticks. In Scramble this is two 60 Hz ticks. Raising the CPU
+budget helps complex views reach 30 scenes per second. Beyond that
+the guest spends more time waiting. The emulator charges whole idle
+iterations up to the next hardware deadline. It also recognizes the
+VGA retrace poll at 241f3 and stops skipping before the retrace edge.
+
+In adaptive mode the host measures guest and presentation work over
+half a simulated second. The budget varies between 18,000 and 108,000
+approximate instructions per millisecond. The host checks for new
+frames at the VGA refresh rate. It skips redundant swaps when the
+scene, palette, display pixels and window size are unchanged.
+
 ### Sky, water and land
 
 The game samples 128×128 quadrants of CLDWTR5.PCX from the segment

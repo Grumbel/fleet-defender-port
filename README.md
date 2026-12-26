@@ -63,6 +63,23 @@ Take Off (**T**), then press **F5** for the external chase camera.
 nix run . -- --opengl --skip-intro
 ```
 
+Interactive OpenGL uses `--cycles max` by default. It adjusts the
+emulated CPU budget during flight to approach the simulator's normal
+30 updates per second. It keeps timers and audio on the original clock.
+Different CPU speeds can change when controls take effect. For repeatable
+replays use a fixed speed such as `--cycles 18000`, the default for
+headless runs and the software renderer.
+
+Use `--stats` to see completed scenes per simulated second and the
+percentages of that time spent running the guest and presenting frames.
+If they total over 100%, the host is falling behind. In headless OpenGL
+runs this also exercises presentation between screenshots.
+
+```sh
+nix run . -- --opengl --headless --skip-intro --state-dir "$(mktemp -d)" \
+  --key 1600:s --key 2800:t --key 11200:f5 --run-ms 20000 --cycles max --stats
+```
+
 Press **'** (apostrophe) to switch between pilot and radar intercept
 officer. With **Num Lock** enabled in the game, use keypad **4** and
 **6** to look left and right, **1** and **3** to look back, **2** to

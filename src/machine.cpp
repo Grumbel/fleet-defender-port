@@ -285,6 +285,16 @@ void Machine::install_rom() {
 
 // ---------------------------------------------------------------- time
 
+void Machine::set_cycles_per_ms(unsigned rate) {
+    if (!rate)
+        throw std::runtime_error("cycles must not be zero");
+    // Preserve the fraction of a PIT tick across speed changes. Split
+    // the multiply to keep even large user-supplied rates in range.
+    auto old = config_.cycles_per_ms;
+    cycle_fraction_ = cycle_fraction_ / old * rate + cycle_fraction_ % old * rate / old;
+    config_.cycles_per_ms = rate;
+}
+
 void Machine::sync() {
     const std::uint64_t scaled = cycles_ * Pit::frequency + cycle_fraction_;
     const std::uint64_t rate = config_.cycles_per_ms * 1000ull;

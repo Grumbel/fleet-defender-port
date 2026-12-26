@@ -3,6 +3,7 @@
 
 #include "machine.hpp"
 #include "flight.hpp"
+#include "pacing.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -64,6 +65,18 @@ struct TempDir {
     }
 };
 
+void test_pacing() {
+    using namespace std::chrono_literals;
+    FlightTiming timing{500000, 200ms, 50ms, 6};
+    require(timing.fps() == 12 && timing.render_load() == 0.1, "flight timing");
+    require(timing.next_rate(18000, 18000, true) == 27000, "no CPU speedup");
+    timing.scenes = 15;
+    require(timing.next_rate(54000, 18000, true) == 54000, "speedup at simulator limit");
+    timing.work = 600ms;
+    require(timing.next_rate(54000, 18000, true) < 54000, "no overload recovery");
+    require(timing.next_rate(18000, 18000, true) == 18000, "lost baseline speed");
+}
+
 void test_dos(const fs::path &program) {
     TempDir temp;
     const auto game = temp.path / "game", cd = temp.path / "cd", state = temp.path / "state";
@@ -95,6 +108,7 @@ void test_dos(const fs::path &program) {
     require(!machine.exited() && machine.video_mode() == 0x13, "DOS or EMS probe failed");
     machine.move_mouse(.75, .75);
     machine.mouse_button(0, true);
+    machine.set_cycles_per_ms(54000);
     constexpr auto edge = Vga::next_retrace(0);
     machine.run_until(edge - 10);
     require(!machine.exited() && machine.read(0xa0000, 1)[0] == 0, "early VGA retrace");
@@ -337,6 +351,7 @@ int main(int argc, char **argv) try {
     if (std::string_view(argv[1]) == "--steam")
         test_steam(argv[2]);
     else {
+        test_pacing();
         test_dos(argv[2]);
         test_sound();
     }

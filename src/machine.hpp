@@ -71,6 +71,7 @@ class Machine {
     void start(std::string_view program, std::string_view tail);
     // Runs until the clock reaches target or the last program exits.
     void run_until(std::uint64_t target_us);
+    void set_cycles_per_ms(unsigned rate);
     // The next time a program starts this one, it returns at once with a code.
     void skip_program(std::string name, std::uint8_t code) { skip_ = {std::move(name), code}; }
     bool exited() const { return exited_; }
