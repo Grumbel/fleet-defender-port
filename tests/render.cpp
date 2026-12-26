@@ -87,8 +87,11 @@ void check_composition() {
     frame.sky_maps.resize(8 * 256);
     frame.sky_maps[7 * 256 + 9] = 3;
     frame.scene = {};
+    // At pixel (32,32) the interpolated column is 0.5 and step is 1.
+    // Multiplying at the vertices would hit a different texel.
     for (auto point : triangle)
-        frame.scene.vertices.push_back({point, {-0.25f, 130.75f, 0}, {0, 0x8080, 3 + 7}});
+        frame.scene.vertices.push_back(
+            {point, {-1, 130.5f, 16 * point[0]}, {0, 0x8080, 3 + 7}, {32 * point[1], 0}});
     frame.scene.batches = {{0, 3}};
     draw(&frame);
     expect(32, 32, palette[3]);
@@ -114,6 +117,24 @@ void check_composition() {
     draw(&frame);
     expect(32, 32, palette[1]);
     frame.panel = nullptr;
+    // Filter across both wrap seams in RGB after the row translation.
+    // Three taps are black, the nearest tap is magenta.
+    ++frame.serial;
+    for (auto &vertex : frame.scene.vertices) {
+        vertex.attributes = {0, 128, 0};
+        vertex.sky_step = {};
+    }
+    frame.sky_texels[128 * 256 + 128] = 9;
+    draw(&frame);
+    expect(32, 32, 0xff330033);
+    palette[3] = 0xff0000cc;
+    draw(&frame);
+    expect(32, 32, 0xff000033);
+    // Tint uses the nearest translated index even over filtered sky.
+    ++frame.serial;
+    frame.scene.append(cmd, triangle, 0, false, false, 0xfa00);
+    draw(&frame);
+    expect(32, 32, palette[4]);
     // A later HUD draw overwrites the original model and must win.
     std::ranges::fill(frame.after, 2);
     draw(&frame);

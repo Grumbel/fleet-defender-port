@@ -229,10 +229,18 @@ The native path inverts the rotation to draw one strip per sampled
 row. The scratch center is (floor(pitch / 2), 152). The sampler starts
 at 152 minus the radius at 1e64e and includes 152 plus the radius at
 1e761. A steep bank can reach radius 152, covering rows 0 through 304.
-The screen center comes from the active view. The horizontal sampling rate is half the
-VGA rate. Adjacent rows interpolate in texture space with a 128-texel
-repeat. The shader retains the original row translations. Solid sky colors and unsampled
-rows come from the VGA fallback.
+The screen center comes from the active view. The scratch page has
+half the horizontal sampling rate of VGA. OpenGL extends each sampled
+row across its full pitch, including any tail skipped by the DOS loop.
+
+The texture step per column changes with distance from the horizon.
+Interpolating corner UVs over two triangles gives a visible zigzag
+across each strip. Instead, interpolate the center UV, column offset
+and step separately and evaluate their product in the fragment shader.
+Unwrap adjacent center coordinates with a 128-texel repeat. For
+bilinear filtering, wrap each of the four samples within its quadrant
+and apply the row translation and VGA palette before blending the
+colors. Solid sky colors and unsampled rows come from the VGA fallback.
 
 When DS:[2b00] is set, the game omits the ground mesh. Otherwise it
 maps the WLD banks at e0000 and selects terrain faces in painter order.
@@ -412,11 +420,15 @@ The comparison uses displayed colors, so a later write of the same
 color cannot be distinguished. Interleaved software effects may also
 have different occlusion at model edges.
 
-The GPU draws scenery and models in submission order into an RG8 texture with a
-palette index and coverage channel. This pass uses the guest sorting
-trees without a depth test. The final pass applies the live VGA palette.
-The indexed layer can be reused between simulator frames while the
-host updates the screen and palette. The raster texture's alpha channel
+The GPU draws scenery and models in submission order into an RGBA16F
+texture, using the guest sorting trees without a depth test. Red stores
+the palette index plus one, with zero reserved for uncovered pixels.
+A negative sign indicates filtered clouds or water. These pixels carry
+RGB in the other three channels and retain the nearest translated
+index for canopy tinting. The final pass applies the live VGA palette
+to indexed pixels. A palette change invalidates cached filtered colors.
+
+The raster texture's alpha channel
 selects native scenery, a masked display, indexed cockpit art or opaque
 VGA. Masked pixels carry a display number in the green channel so
 geometry cannot cross into a neighboring opening. Outside the window,

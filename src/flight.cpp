@@ -623,7 +623,7 @@ void FlightCapture::project_sky(unsigned ds) {
         }
         scene.batches.push_back({unsigned(scene.vertices.size()), 4});
         for (unsigned k = 0; k < 4; ++k) {
-            float x = (k == 1 || k == 2) ? columns : 0;
+            float x = (k == 1 || k == 2) ? pitch : 0;
             float a = x - float(pitch / 2), b = y + (k >= 2 ? 0.5f : -0.5f) - sky_center;
             float dx = (c * a + s * b * 8 / 9) / det;
             float dy = (c * b / 2 - s * a) / det;
@@ -634,16 +634,18 @@ void FlightCapture::project_sky(unsigned ds) {
             const auto &next = adjacent != rows.end() && adjacent->second.quadrant == quadrant
                                    ? adjacent->second
                                    : row;
-            auto texel = [&](int start, int step, int other, int increment) {
-                float slope = (increment - step) / 256.f;
-                float mid = (other - start) / 256.f + slope * (pitch / 2);
-                return (start + step * x) / 256 + 0.5f * (std::remainder(mid, 128.f) + slope * a);
+            auto center = [&](int start, int step, int other, int increment) {
+                int column = pitch / 2;
+                float mid = (start + step * column) / 256.f;
+                float adjacent_mid = (other + increment * column) / 256.f;
+                return mid + 0.5f * std::remainder(adjacent_mid - mid, 128.f);
             };
             constexpr float z = 1024;
             scene.vertices.push_back(
                 {{(pending.cx - 160 + dx) * z / 160, (100 - pending.cy - dy) * z / 100, z},
-                 {texel(u, du, next.u, next.du), texel(v, dv, next.v, next.dv), 0},
-                 {float(assets.cloud_page), float(quadrant), float(3 + y)}});
+                 {center(u, du, next.u, next.du), center(v, dv, next.v, next.dv), a},
+                 {float(assets.cloud_page), float(quadrant), float(3 + y)},
+                 {(du + next.du) / 512.f, (dv + next.dv) / 512.f}});
         }
     }
 }

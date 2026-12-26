@@ -71,6 +71,9 @@ toggle **Num Lock** once. Scripted runs accept `--key 11000:numlock`.
 
 OpenGL draws clouds, water, textured terrain and 3DZ models at window
 resolution using the simulator's camera, draw order and palette.
+Clouds and water use bilinear filtering on the original animated
+texture page. The host keeps the previous view visible until the
+simulator finishes copying the next frame to VGA.
 Cockpit views use the original indexed panel art and window masks.
 In the forward pilot view, OpenGL draws the HUD lines and four gauge
 needles at window resolution. Labels and the flight-path marker use

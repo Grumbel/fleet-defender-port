@@ -16,6 +16,7 @@ class Renderer {
     int target_width = 0, target_height = 0;
     int palette_row;
     unsigned rendered = 0;
+    std::array<std::uint32_t, 256> sky_palette{};
     void submit(const Scene &scene, const View &view, const Viewport &viewport, float near_plane);
 
   public:

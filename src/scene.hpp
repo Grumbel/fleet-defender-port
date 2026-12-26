@@ -32,8 +32,9 @@ struct Assets {
 using Vec3 = std::array<float, 3>;
 struct DrawVertex {
     Vec3 position;
-    Vec3 attributes; // texel u, v and palette index
+    Vec3 attributes; // texel u, v and palette index, or sky center UV and column offset
     Vec3 material;   // page, bias or second color, and shading mode
+    std::array<float, 2> sky_step{}; // UV change per scratch column
 };
 struct Batch {
     unsigned first, count;

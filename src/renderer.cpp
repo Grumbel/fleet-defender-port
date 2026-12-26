@@ -8,6 +8,7 @@
 #include <GL/glcorearb.h>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
 
 namespace fd {
@@ -16,11 +17,13 @@ const char *vertex_shader = R"(#version 330 core
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 attributes;
 layout(location=2) in vec3 material;
+layout(location=3) in vec2 skyStep;
 uniform mat3 basis;
 uniform float nearPlane;
 uniform vec2 scale;
 uniform bool composite;
 out vec3 uvColor;
+out vec2 stepUV;
 out vec2 screenUV;
 out float fourthEdge;
 flat out ivec3 surface;
@@ -43,6 +46,7 @@ void main() {
         gl_Position = vec4(p.xy * scale, 1.02 * depth - 0.202, depth);
     }
     uvColor = attributes;
+    stepUV = skyStep;
     surface = ivec3(material);
 }
 )";
@@ -58,16 +62,38 @@ uniform float nearPlane;
 uniform int paletteRow;
 uniform bool composite;
 in vec3 uvColor;
+in vec2 stepUV;
 in vec2 screenUV;
 in float fourthEdge;
 flat in ivec3 surface;
 out vec4 color;
 
-// The offscreen geometry pass stores an index and a coverage flag in RG8.
-// Uncovered pixels get their index from the original scenery. Opaque VGA
-// pixels contain later software graphics and take priority in the final pass.
-int lookup(vec2 sampleRG, vec4 base) {
-    return int(round(255.0 * (sampleRG.g > 0.5 ? sampleRG.r : base.r)));
+// RGBA16F stores exact signed (index + 1) in red. Zero is
+// uncovered. A negative value carries filtered sky RGB while keeping
+// the nearest palette entry available to the canopy translation.
+int lookup(float tag, vec4 base) {
+    return tag == 0.0 ? int(round(255.0 * base.r)) : int(abs(tag)) - 1;
+}
+
+int skyIndex(ivec2 uv) {
+    uv = (uv & 127) + ivec2(surface.y & 255, surface.y >> 8);
+    int index = int(texelFetch(pages, ivec3(uv, surface.x), 0).r);
+    return int(texelFetch(skyMaps, ivec2(index, surface.z - 3), 0).r);
+}
+
+vec3 skyRGB(ivec2 uv) {
+    return texelFetch(palettes, ivec2(skyIndex(uv), paletteRow), 0).rgb;
+}
+
+vec4 skySample() {
+    // The column step varies between rows. Multiplying here avoids
+    // a different affine approximation on each side of the diagonal.
+    vec2 uv = uvColor.xy + uvColor.z * stepUV;
+    ivec2 p = ivec2(floor(uv - 0.5));
+    vec2 t = fract(uv - 0.5);
+    vec3 top = mix(skyRGB(p), skyRGB(p + ivec2(1, 0)), t.x);
+    vec3 bottom = mix(skyRGB(p + ivec2(0, 1)), skyRGB(p + ivec2(1, 1)), t.x);
+    return vec4(-float(skyIndex(ivec2(floor(uv))) + 1), mix(top, bottom, t.y));
 }
 
 void main() {
@@ -78,8 +104,9 @@ void main() {
         else if (base.a > 0.125)
             color = texelFetch(palettes, ivec2(int(round(base.r * 255.0)), paletteRow), 0);
         else {
-            int index = lookup(texture(geometry, uvColor.xy).rg, base);
-            color = texelFetch(palettes, ivec2(index, paletteRow), 0);
+            vec4 scene = texture(geometry, uvColor.xy);
+            color = scene.r < 0.0 ? vec4(scene.gba, 1.0) :
+                texelFetch(palettes, ivec2(lookup(scene.r, base), paletteRow), 0);
         }
         return;
     }
@@ -111,10 +138,8 @@ void main() {
     }
     int index = int(round(uvColor.z));
     if (surface.z >= 3) {
-        ivec2 uv = ivec2(floor(uvColor.xy)) & 127;
-        uv += ivec2(surface.y & 255, surface.y >> 8);
-        index = int(texelFetch(pages, ivec3(uv, surface.x), 0).r);
-        index = int(texelFetch(skyMaps, ivec2(index, surface.z - 3), 0).r);
+        color = skySample();
+        return;
     } else if (surface.z > 0) {
         ivec2 uv = ivec2(round(uvColor.xy));
         index = int(texelFetch(pages, ivec3(uv, surface.x), 0).r);
@@ -125,13 +150,13 @@ void main() {
         ivec2 pixel = ivec2(vec2(uv.x,1.0-uv.y) * vec2(320,200));
         if (surface.z == -1) {
             vec4 base = texelFetch(raster, pixel, 0);
-            index = lookup(texelFetch(underlay, ivec2(gl_FragCoord.xy), 0).rg, base);
+            index = lookup(texelFetch(underlay, ivec2(gl_FragCoord.xy), 0).r, base);
             index = int(round(255.0 * texelFetch(palettes, ivec2(index, paletteRow+1), 0).r));
         } else if (((pixel.x + pixel.y) & 1) != 0)
             index = surface.y;
     }
     if (nearPlane > 0.0)
-        color = vec4(float(index)/255.0, 1.0, 0.0, 1.0);
+        color = vec4(float(index + 1), 0.0, 0.0, 0.0);
     else
         color = texelFetch(palettes, ivec2(index, surface.x), 0);
 }
@@ -259,12 +284,16 @@ Renderer::Renderer(std::span<const Texture> pages) : program(glCreateProgram()) 
     glBindVertexArray(vao);
     glGenBuffers(1, &buffer);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    static_assert(sizeof(DrawVertex) == 9 * sizeof(float));
+    static_assert(sizeof(DrawVertex) == 11 * sizeof(float));
     for (unsigned i = 0; i < 3; ++i) {
         glEnableVertexAttribArray(i);
         glVertexAttribPointer(i, 3, GL_FLOAT, GL_FALSE, sizeof(DrawVertex),
                               reinterpret_cast<void *>(i * sizeof(Vec3)));
     }
+
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(DrawVertex),
+                          reinterpret_cast<void *>(offsetof(DrawVertex, sky_step)));
 
     std::vector<std::uint8_t> indices(65536 * pages.size()), palettes;
     for (unsigned i = 0; i < pages.size(); ++i) {
@@ -379,12 +408,14 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_BGRA, GL_UNSIGNED_BYTE,
                  pixels.data());
     // The host refreshes more often than the simulator submits scenes.
-    // Reuse the indexed layer while still updating the VGA and DAC.
+    // Filtered sky colors depend on the DAC even for a cached scene.
     if (!frame)
         rendered = 0;
     else if (!frame->serial || frame->serial != rendered || w != target_width ||
-             h != target_height) {
+             h != target_height ||
+             (!frame->sky_maps.empty() && !std::ranges::equal(palette, sky_palette))) {
         if (!frame->sky_maps.empty()) {
+            std::ranges::copy(palette, sky_palette.begin());
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D_ARRAY, textures[0]);
             glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, frame->sky_page, 256, 256, 1,
@@ -397,8 +428,10 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
         for (int i : {3, 4}) {
             glActiveTexture(GL_TEXTURE0 + i);
             glBindTexture(GL_TEXTURE_2D, textures[i]);
+            // The canopy snapshot needs only the signed palette index.
             if (w != target_width || h != target_height)
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, w, h, 0, GL_RG, GL_UNSIGNED_BYTE, nullptr);
+                glTexImage2D(GL_TEXTURE_2D, 0, i == 3 ? GL_RGBA16F : GL_R16F, w, h, 0, GL_RGBA,
+                             GL_HALF_FLOAT, nullptr);
         }
         target_width = w;
         target_height = h;
