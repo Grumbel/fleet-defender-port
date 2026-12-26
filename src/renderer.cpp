@@ -102,9 +102,10 @@ void main() {
             vec2 coverage = clamp(0.5 + (0.5 - edge) / aa, 0.0, 1.0);
             alpha = min(coverage.x,coverage.y);
         }
-        float layer = texture(raster, screenUV).a;
-        if (surface.z == -3 && layer > 0.125) discard;
-        if (surface.z == -5 && (layer < 0.125 || layer > 0.375)) discard;
+        vec4 mask = texture(raster, screenUV);
+        if (surface.z == -3 && mask.a > 0.125) discard;
+        if (surface.z <= -5 && (mask.a < 0.125 || mask.a > 0.375 ||
+            int(round(mask.g * 255.0)) != -5 - surface.z)) discard;
         color = vec4(texelFetch(palettes,ivec2(surface.x,paletteRow),0).rgb, alpha);
         return;
     }
@@ -136,11 +137,11 @@ void main() {
 }
 )";
 
-enum class Instrument { hud = -3, needle = -4, attitude = -5 };
+constexpr float hud_layer = -3, needle_layer = -4, first_display = -5;
 
 // A screen-space quad gives diagonal strokes a constant width in
 // original pixels without relying on driver-specific wide GL lines.
-void append_stroke(std::vector<DrawVertex> &vertices, const Stroke &stroke, Instrument layer) {
+void append_stroke(std::vector<DrawVertex> &vertices, const Stroke &stroke, float layer) {
     float dx = stroke.x1 - stroke.x0, dy = stroke.y1 - stroke.y0;
     float length = std::hypot(dx, dy);
     float c = length ? dx / length : 1, s = length ? dy / length : 0;
@@ -151,11 +152,12 @@ void append_stroke(std::vector<DrawVertex> &vertices, const Stroke &stroke, Inst
         float across = k >= 2 ? padding : -padding;
         vertices.push_back({{x + c * along - s * across, y + s * along + c * across, 0},
                             {along, across, length / 2},
-                            {float(stroke.color), float(stroke.bitmap), float(layer)}});
+                            {float(stroke.color), float(stroke.bitmap), layer}});
     }
 }
 
-void append_face(std::vector<DrawVertex> &vertices, const AttitudeDisplay::Quad &face) {
+void append_face(std::vector<DrawVertex> &vertices, const InstrumentDisplay::Quad &face,
+                 float layer) {
     // Interpolate signed edge functions over a padded rectangle. This
     // smooths the horizon without a seam between the two triangles.
     auto &p = face.corners;
@@ -181,28 +183,32 @@ void append_face(std::vector<DrawVertex> &vertices, const AttitudeDisplay::Quad 
             float cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
             d[i] = area > 0 ? cross : -cross;
         }
-        vertices.push_back({{x + 0.5f, y + 0.5f, d[3]},
-                            {d[0], d[1], d[2]},
-                            {float(face.color), 3, float(Instrument::attitude)}});
+        vertices.push_back(
+            {{x + 0.5f, y + 0.5f, d[3]}, {d[0], d[1], d[2]}, {float(face.color), 3, layer}});
     }
 }
 
-void append_attitude(std::vector<DrawVertex> &vertices, const AttitudeDisplay &display) {
+void append_display(std::vector<DrawVertex> &vertices, const InstrumentDisplay &display,
+                    float layer) {
     for (auto &face : display.faces)
-        append_face(vertices, face);
-    for (auto &stroke : display.marks.strokes)
-        append_stroke(vertices, stroke, Instrument::attitude);
-    if (display.ring) {
-        auto [center, radius, color] = *display.ring;
+        append_face(vertices, face, layer);
+    // Keep the original order when a contact overlaps a range ring.
+    unsigned i = 0;
+    for (auto [center, radius, color, before, dots] : display.rings) {
+        while (i < before)
+            append_stroke(vertices, display.marks.strokes[i++], layer);
+        i += dots;
         for (unsigned k : {0, 1, 2, 0, 2, 3}) {
             float x = (k == 1 || k == 2 ? 1 : -1) * (radius + 2);
             float y = (k >= 2 ? 1 : -1) * (radius + 2);
             // The point plotter subtracts an eighth of each vertical offset.
             vertices.push_back({{center.x + 0.5f + x, center.y + 0.5f + y * 0.875f, 0},
                                 {x, y, float(radius)},
-                                {float(color), 2, float(Instrument::attitude)}});
+                                {float(color), 2, layer}});
         }
     }
+    while (i < display.marks.strokes.size())
+        append_stroke(vertices, display.marks.strokes[i++], layer);
 }
 
 GLuint compile(GLenum type, const char *source) {
@@ -322,13 +328,16 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
     if (frame && width == 320 && height == 200) {
         instruments.reserve(6 * (frame->hud.strokes.size() + frame->needles.size()));
         for (auto &stroke : frame->hud.strokes)
-            append_stroke(instruments, stroke, Instrument::hud);
-        if (frame->attitude && !frame->attitude->pixels.empty()) {
-            auto &display = *frame->attitude;
-            for (auto [offset, index] : display.pixels)
+            append_stroke(instruments, stroke, hud_layer);
+        // The green byte identifies the display. A polygon extending
+        // beyond one bezel must never draw into a neighboring opening.
+        unsigned slot = 0;
+        for (auto &[id, display] : frame->displays) {
+            for (auto [offset, index, background] : display.pixels)
                 if (pixels[offset] == palette[index])
-                    pixels[offset] = 0x40000000u | (unsigned(display.background) << 16);
-            append_attitude(instruments, display);
+                    pixels[offset] = 0x40000000u | (unsigned(background) << 16) | (slot << 8);
+            append_display(instruments, display, first_display - slot);
+            ++slot;
         }
         for (auto &needle : frame->needles) {
             // If another draw has covered the needle since the dial
@@ -339,10 +348,10 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
                 continue;
             for (auto [offset, color] : needle.under)
                 pixels[offset] = 0x80000000u | (unsigned(color) << 16);
-            append_stroke(instruments, needle.stroke, Instrument::needle);
+            append_stroke(instruments, needle.stroke, needle_layer);
         }
         // Alpha tags the source. Zero selects the projected scene,
-        // a quarter selects the attitude display, half selects
+        // a quarter selects a masked display, half selects
         // indexed PIC artwork and one retains the VGA
         // overlay, including warning lamps and unsupported HUD modes.
         for (unsigned i = 0; i < pixels.size(); ++i) {

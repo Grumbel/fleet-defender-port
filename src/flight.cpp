@@ -15,7 +15,11 @@ constexpr unsigned masked_copy = 0x24290;
 constexpr unsigned hud_start = 0x1f58c, hud_end = 0x17862;
 constexpr unsigned attitude_clear = 0x44bfb, left_cue = 0x44d0a, right_cue = 0x44d84,
                    horizon = 0x44dfe, markings = 0x44e06;
-constexpr unsigned ring_start = 0x45951, ring_end = 0x45956, attitude_end = 0x44f2f;
+constexpr unsigned navigation = 0x212b7, warning = 0x42027, radar = 0x1a3ce, tactical = 0x41201;
+constexpr unsigned display_end = 0x19b82, navigation_end = 0x219b6;
+constexpr unsigned ring_start = 0x1a848, ring_end = 0x1a8e9;
+constexpr unsigned compass_card = 0x209a7, tick_outer = 0x2133c, tick_inner = 0x213e8;
+constexpr unsigned symbol_row = 0x1f4c2;
 constexpr unsigned line = 0xb247, point = 0xb22b, label = 0xb1b4, sprite = 0xb149;
 
 using Bytes = std::span<const std::uint8_t>;
@@ -38,11 +42,15 @@ bool full_width(Bytes viewport, int height) {
 
 FlightCapture::FlightCapture(Machine &m, const Assets &a, bool verify)
     : machine(m), assets(a), verify(verify) {
-    constexpr unsigned locations[]{
-        start_view,  sky,          sky_low,  rotate_sky, sky_done,    grid,           face,
-        second_face, terrain_done, draw,     finish,     masked_copy, present,        hud_start,
-        hud_end,     line,         point,    label,      sprite,      attitude_clear, left_cue,
-        right_cue,   horizon,      markings, ring_start, ring_end,    attitude_end};
+    constexpr unsigned locations[]{start_view,   sky,        sky_low,     rotate_sky,
+                                   sky_done,     grid,       face,        second_face,
+                                   terrain_done, draw,       finish,      masked_copy,
+                                   present,      hud_start,  hud_end,     line,
+                                   point,        label,      sprite,      attitude_clear,
+                                   left_cue,     right_cue,  horizon,     markings,
+                                   ring_start,   ring_end,   display_end, navigation,
+                                   warning,      radar,      tactical,    navigation_end,
+                                   compass_card, tick_outer, tick_inner,  symbol_row};
     hooks.reserve(std::size(locations));
     try {
         machine.check(uc_ctl_flush_tb(machine.uc_));
@@ -66,7 +74,7 @@ FlightCapture::~FlightCapture() {
 
 const FlightFrame *FlightCapture::frame() const {
     if (!machine.program().ends_with("\\F14.EXE") || machine.video_mode() != 0x13 ||
-        displayed.scene.batches.empty())
+        !displayed.serial)
         return nullptr;
     return &displayed;
 }
@@ -97,7 +105,8 @@ void FlightCapture::observe(unsigned pc) {
     if (pc == start_view) {
         active = false;
         pending = {};
-        attitude_page.clear();
+        screens.clear();
+        screen = nullptr;
         overlay = nullptr;
         pitch = 0;
         rows.clear();
@@ -115,8 +124,13 @@ void FlightCapture::observe(unsigned pc) {
     }
     if (pc == present) {
         displayed = {};
-        if (active && !overlay && !pending.after.empty() && !pending.scene.batches.empty() &&
-            (!pending.panel || std::ranges::find(pending.window, 1) != pending.window.end())) {
+        // The rear tactical panel has no opening onto the 3D scene.
+        // Its own verified display is sufficient to publish the frame.
+        bool scenery =
+            !pending.scene.batches.empty() &&
+            (!pending.panel || std::ranges::find(pending.window, 1) != pending.window.end());
+        if (active && !overlay && !pending.after.empty() &&
+            (scenery || !pending.displays.empty())) {
             displayed = std::move(pending);
             displayed.serial = ++completed;
         }
@@ -139,14 +153,39 @@ void FlightCapture::observe(unsigned pc) {
         if (overlay == &pending.hud)
             finish_hud();
         return;
+    case navigation:
+        return begin_display(Display::navigation);
+    case warning:
+        return begin_display(Display::warning);
+    case radar:
+        return begin_display(Display::radar);
+    case tactical:
+        return begin_display(Display::tactical);
+    case navigation_end:
+    case display_end:
+        if (screen)
+            finish_display();
+        return;
+    case tick_outer:
+    case tick_inner:
+    case compass_card:
+        if (screen && screen->id == Display::navigation)
+            capture_compass(ds, pc);
+        return;
+    case symbol_row:
+        if (screen && screen->id == Display::tactical)
+            capture_symbol();
+        return;
+    case ring_start:
+    case ring_end:
+        if (screen)
+            capture_ring(ds, pc);
+        return;
     case attitude_clear:
     case left_cue:
     case right_cue:
     case horizon:
     case markings:
-    case ring_start:
-    case ring_end:
-    case attitude_end:
         return capture_attitude(ds, pc);
     case point:
     case line:
@@ -211,8 +250,6 @@ void FlightCapture::start_camera(unsigned ds) {
         static constexpr const char *names[2][6]{
             {"CPFTP1.PIC", "CPFLT1.PIC", "CPFRT1.PIC", "CPFDN1.PIC", "CPFBR1.PIC", "CPFBL1.PIC"},
             {"CPBTP1.PIC", "CPBLT1.PIC", "CPBRT1.PIC", "CPBDN1.PIC", "CPBBL1.PIC", "CPBBR1.PIC"}};
-        if (seat == 1 && view == 3)
-            return; // the rear instrument panel has no outside view
         pending.panel = &assets.cockpits.at(names[seat][view]);
         pending.window.resize(pending.area());
     } else if (pending.height != 170 && pending.height != 199)
@@ -302,64 +339,139 @@ void FlightCapture::finish_hud() {
     pending.after = std::move(actual);
 }
 
-// The attitude indicator fills its own port on the flight page. Read
-// the rotated corners before the polygon driver clips them to the port.
-void FlightCapture::capture_attitude(unsigned ds, unsigned pc) {
-    auto &m = machine;
+// Save the instrument page after the clear (or map pass). The
+// navigation display is translated to green after its drawing routine.
+void FlightCapture::begin_display(Display id) {
     if (!pending.panel)
         return;
-    auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
-    if (pc == attitude_clear) {
-        auto view = m.peek16(ds + 0xae94);
-        if ((view != 0 && view != 3) || m.peek16(ds + 0x1c76) != 0)
-            return;
-        pending.attitude.emplace().background = m.peek8(sp + 10);
-        ring_first = ring_last = 0;
+    // A view change can redraw a port before its mask is copied.
+    screen = &screens.insert_or_assign(id, Screen{id}).first->second;
+    if (id != Display::attitude) {
+        screen->base = machine.read(buffer, 320 * 200);
+        overlay = &screen->display.marks;
+    }
+}
+
+void FlightCapture::finish_display() {
+    auto &source = *screen;
+    screen = nullptr;
+    overlay = nullptr;
+    auto &display = source.display;
+    source.expected = source.base;
+    display.marks.rasterize(source.expected);
+    auto actual = machine.read(buffer, 320 * 200);
+    if (source.expected != actual || source.solid_ring ||
+        (source.id == Display::attitude && display.faces.size() != 3)) {
+        if (verify) {
+            auto i = std::ranges::mismatch(source.expected, actual).in1 - source.expected.begin();
+            throw std::runtime_error("cockpit display mismatch for mask " +
+                                     std::to_string(unsigned(source.id)) + " at " +
+                                     std::to_string(i % 320) + "," + std::to_string(i / 320));
+        }
+        machine.log_once("unrecognized cockpit display, retaining VGA overlay");
         return;
     }
-    if (!pending.attitude)
-        return;
-    auto &display = *pending.attitude;
-    if (pc == left_cue || pc == right_cue || pc == horizon || pc == ring_start) {
-        auto port = ds + m.peek16(sp);
+    if (source.id == Display::navigation) {
+        auto table = machine.read(16u * machine.reg(UC_X86_REG_SS) + 0x2e3a, 256);
+        for (auto &stroke : display.marks.strokes)
+            stroke.color = table[stroke.color];
+        source.translation = std::move(table);
+    }
+    source.finished = true;
+}
+
+void FlightCapture::capture_attitude(unsigned ds, unsigned pc) {
+    auto &m = machine;
+    auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+    if (pc == attitude_clear) {
+        begin_display(Display::attitude);
+        if (screen)
+            screen->clear = m.peek8(sp + 10);
+    } else if (screen && pc == markings) {
+        screen->base = m.read(buffer, 320 * 200);
+        overlay = &screen->display.marks;
+    } else if (screen) {
+        if (m.peek16(sp + 2) != 4)
+            throw std::runtime_error("invalid attitude polygon");
+        unsigned port = ds + m.peek16(sp), src = ds + m.peek16(sp + 4);
         int x = m.peek16(port + 2), y = m.peek16(port + 4);
-        if (pc == ring_start) {
-            display.ring = AttitudeDisplay::Ring{
-                {x + m.peek16(sp + 2), y + m.peek16(sp + 4)}, m.peek16(sp + 6), m.peek8(sp + 8)};
-            ring_first = display.marks.strokes.size();
-        } else {
-            if (m.peek16(sp + 2) != 4)
-                throw std::runtime_error("invalid attitude polygon");
-            unsigned src = ds + m.peek16(sp + 4);
-            AttitudeDisplay::Quad quad;
-            quad.color = m.peek8(sp + 6);
-            for (auto &p : quad.corners) {
-                p = {x + std::int16_t(m.peek16(src)), y + std::int16_t(m.peek16(src + 2))};
-                src += 4;
-            }
-            display.faces.push_back(quad);
+        InstrumentDisplay::Quad quad;
+        quad.color = m.peek8(sp + 6);
+        for (auto &p : quad.corners) {
+            p = {x + std::int16_t(m.peek16(src)), y + std::int16_t(m.peek16(src + 2))};
+            src += 4;
         }
-    } else if (pc == markings) {
-        attitude_page = m.read(buffer, 320 * 200);
-        overlay = &display.marks;
-    } else if (pc == ring_end) {
-        ring_last = display.marks.strokes.size();
-    } else if (pc == attitude_end) {
-        overlay = nullptr;
-        display.marks.rasterize(attitude_page);
-        auto actual = m.read(buffer, 320 * 200);
-        auto &strokes = display.marks.strokes;
-        if (attitude_page != actual || display.faces.size() != 3 ||
-            (display.ring && (ring_first >= ring_last || ring_last > strokes.size()))) {
-            pending.attitude.reset();
-            if (verify)
-                throw std::runtime_error("attitude display mismatch");
-            m.log_once("unrecognized attitude display, retaining VGA overlay");
-            return;
+        screen->display.faces.push_back(quad);
+    }
+}
+
+void FlightCapture::capture_ring(unsigned ds, unsigned pc) {
+    auto &display = screen->display;
+    auto count = unsigned(display.marks.strokes.size());
+    if (pc == ring_start) {
+        auto &m = machine;
+        auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP)) + 4;
+        auto port = ds + m.peek16(sp);
+        int x = m.peek16(port + 2) + std::int16_t(m.peek16(sp + 2));
+        int y = m.peek16(port + 4) + std::int16_t(m.peek16(sp + 4));
+        // The final argument is a dash interval. Retain the individual
+        // points for broken rings and only smooth continuous ones.
+        screen->solid_ring = !m.peek16(sp + 10);
+        if (screen->solid_ring)
+            display.rings.push_back({{x, y}, m.peek16(sp + 6), m.peek8(sp + 8), count, 0});
+    } else if (screen->solid_ring) {
+        auto &ring = display.rings.back();
+        ring.dots = count - ring.before;
+        if (!ring.dots)
+            display.rings.pop_back();
+        screen->solid_ring = false;
+    }
+}
+
+// The compass writes its dots directly to the page. Rotate the first
+// quadrant's offsets into the other three before scaling the vertical axis.
+void FlightCapture::capture_compass(unsigned ds, unsigned pc) {
+    auto &m = machine;
+    auto dot = [&](int offset, std::uint8_t ink) {
+        int x = offset % 320, y = offset / 320;
+        overlay->strokes.push_back({x, y, x, y, ink});
+    };
+    if (pc == compass_card) {
+        auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP)) + 4;
+        int x = m.peek16(sp + 4), row = m.peek16(sp + 6);
+        int center = m.peek16(sp);
+        auto ink = m.peek8(sp + 8);
+        for (int dx : {x, -x})
+            for (int dy : {row, -row})
+                dot(center + dx + dy, ink);
+    } else {
+        auto bp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_BP));
+        int x = std::int16_t(m.peek16(bp - 0x16)), y = std::int16_t(m.peek16(bp - 0x14));
+        int center = m.reg(UC_X86_REG_SI);
+        auto ink = m.peek8(ds + 0x30a2);
+        for (int sign : {1, -1}) {
+            dot(center + sign * (x + 320 * (y * 7 / 8)), ink);
+            dot(center + sign * (y - 320 * (x * 7 / 8)), ink);
         }
-        // Verify the exact VGA dots before substituting the analytic ring.
-        if (display.ring)
-            strokes.erase(strokes.begin() + ring_first, strokes.begin() + ring_last);
+    }
+}
+
+// The tactical contact blitter supplies one source offset per column.
+// The offsets are relative to the row base and wrap at 16 bits.
+void FlightCapture::capture_symbol() {
+    auto &m = machine;
+    unsigned ss = 16u * m.reg(UC_X86_REG_SS);
+    auto args = m.read(ss + m.reg(UC_X86_REG_SP) + 4, 16);
+    unsigned width = word(args, 10), x = word(args, 6), y = word(args, 8);
+    if (16u * word(args, 12) != buffer || width > 320 || x + width > 320 || y >= 200)
+        return;
+    auto offsets = m.read(ss + word(args, 4), 2 * width);
+    unsigned base = 16u * word(args, 0);
+    auto key = word(args, 14);
+    for (unsigned i = 0; i < width; ++i) {
+        auto ink = m.peek8(base + std::uint16_t(word(args, 2) + word(offsets, i * 2)));
+        if (key == 0xffff || ink != std::uint8_t(key))
+            overlay->dot({0, 0, 319, 199}, x + i, y, ink);
     }
 }
 
@@ -381,12 +493,29 @@ void FlightCapture::copy_mask() {
         throw std::runtime_error("invalid cockpit mask segment");
     auto runs = Bytes(m.memory_ + base, 65536).subspan(offset);
     apply_mask(runs, pending.window, outside);
-    if (pending.attitude && offset == 0x917c && !attitude_page.empty()) {
+    auto it = screens.find(Display(offset));
+    if (it != screens.end() && it->second.finished) {
+        auto &source = it->second;
+        auto &display = source.display;
         std::vector<std::uint8_t> mask(320 * 200);
         apply_mask(runs, mask, true);
-        for (unsigned i = 0; i < mask.size(); ++i)
-            if (mask[i])
-                pending.attitude->pixels.push_back({i, attitude_page[i]});
+        auto actual = verify ? m.read(buffer, mask.size()) : std::vector<std::uint8_t>{};
+        for (unsigned i = 0; i < mask.size(); ++i) {
+            if (!mask[i])
+                continue;
+            auto color = source.expected[i];
+            auto background = source.id == Display::attitude ? source.clear : source.base[i];
+            if (!source.translation.empty()) {
+                color = source.translation[color];
+                background = source.translation[background];
+            }
+            if (verify && color != actual[i])
+                throw std::runtime_error("mask " + std::to_string(offset) +
+                                         " display color mismatch at " + std::to_string(i));
+            display.pixels.push_back({i, color, background});
+        }
+        pending.displays.emplace(source.id, std::move(display));
+        screens.erase(it);
     }
 }
 

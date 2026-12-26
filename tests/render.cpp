@@ -170,22 +170,38 @@ void check_instruments() {
 
     // Clip a tilted horizon to the instrument opening. One pixel is
     // covered by a later VGA draw and one is outside the copy mask.
-    auto &display = frame.attitude.emplace();
-    display.background = 2;
+    auto &display = frame.displays[Display::attitude];
     for (unsigned y = 150; y <= 190; ++y)
         for (unsigned x = 130; x <= 190; ++x)
-            if (x != 130 || y != 150)
-                display.pixels.push_back({320 * y + x, std::uint8_t(x == 131 && y == 150 ? 2 : 1)});
+            if (y != 150 || x == 131 || x > 133)
+                display.pixels.push_back(
+                    {320 * y + x, std::uint8_t(x == 131 && y == 150 ? 2 : 1), 2});
     display.faces.push_back({{{{120, 140}, {200, 140}, {200, 190}, {120, 150}}}, 3});
-    display.ring = AttitudeDisplay::Ring{{160, 170}, 8, 1};
-    display.marks.strokes.push_back({135, 180, 145, 180, 3});
+    // The range ring covers the horizontal line, then a contact
+    // covers the left side of the ring. Skip the VGA ring sample.
+    display.rings.push_back({{160, 170}, 8, 1, 1, 1});
+    display.marks.strokes = {{150, 170, 170, 170, 2},
+                             {160, 178, 160, 178, 1},
+                             {151, 170, 153, 170, 3, true},
+                             {135, 180, 145, 180, 3}};
+    // A second display under the same bounding rectangle must have
+    // independent clipping, even if the foreground palette matches.
+    auto &radar = frame.displays[Display::radar];
+    radar.pixels.push_back({150 * 320 + 132, 1, 2});
+    radar.pixels.push_back({150 * 320 + 133, 1, 2});
+    radar.marks.strokes.push_back({133, 150, 136, 150, 1});
     draw(false);
+    if (sample(132, 150) != palette[2] || sample(133, 150) != palette[1] ||
+        sample(134, 150) != palette[3])
+        throw std::runtime_error("display masks overlap");
     if (sample(130, 150) != palette[1] || sample(131, 150) != palette[1] ||
         sample(140, 170) != palette[2] || sample(180, 170) != palette[3] ||
         sample(140, 180) != palette[3])
         throw std::runtime_error("attitude mask, horizon or marks");
-    if (sample(168, 170) != palette[1] || sample(160, 177) != palette[1] ||
-        sample(160, 178) != palette[2] || glGetError() != GL_NO_ERROR)
+    if (sample(168, 170) != palette[1] || sample(152, 170) != palette[3])
+        throw std::runtime_error("incorrect ring and contact order");
+    if (sample(160, 177) != palette[1] || sample(160, 178) != palette[2] ||
+        glGetError() != GL_NO_ERROR)
         throw std::runtime_error("attitude ring aspect ratio");
 }
 } // namespace

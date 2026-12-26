@@ -193,8 +193,12 @@ viewport or an unrecognized draw falls back to VGA.
 | b1b4, b149 | Read HUD labels and sprites |
 | 44bfb | Read the attitude display background at the port clear |
 | 44d0a, 44d84, 44dfe | Capture the two moving cues and the horizon polygon |
-| 44e06, 44f2f | Save the filled page and check the completed markings |
-| 45951, 45956 | Record the ring parameters and the range of dots drawn |
+| 44e06 | Save the filled attitude page before adding markings |
+| 212b7, 219b6 | Capture the compass and labels before palette translation |
+| 42027, 1a3ce, 41201 | Start the warning, radar and tactical displays |
+| 1a848, 1a8e9 | Record each ring and the range of dots drawn |
+| 1f4c2 | Sample a row of a tactical contact symbol |
+| 19b82 | Check a completed instrument at the display dispatcher |
 | 24290 | Apply cockpit window and instrument copy masks in presentation order |
 | 1e2cb | Publish the completed frame after the simulator copies the view to VGA |
 
@@ -271,7 +275,7 @@ views use (160, 56). F6 and F8 use (160, 100) and 199 rows.
 | 0 | 5 | CPFTP1, 150 | CPBTP1, 139 |
 | 1 | 4 | CPFLT1, 110 | CPBLT1, 110 |
 | 2 | 6 | CPFRT1, 110 | CPBRT1, 110 |
-| 3 | 2 | CPFDN1, 50 | CPBDN1, VGA radar |
+| 3 | 2 | CPFDN1, 50 | CPBDN1, tactical display with no outside opening |
 | 4 | 1 | CPFBR1, 162 | CPBBL1, 140 |
 | 5 | 3 | CPFBL1, 162 | CPBBR1, 140 |
 
@@ -355,6 +359,38 @@ selects 54 rows (4,345 pixels) when the bottom strip is reserved or
 (119, 27). Only pixels still matching the completed display receive
 the attitude layer, so later messages stay visible.
 
+### Navigation and radar displays
+
+Each display has a separate copy list and a snapshot of the page before
+its markings. The host checks a replay of the commands against the
+completed DOS page. If they differ, that display keeps its VGA image.
+Only the last draw before the masked copy matters during view changes.
+The following counts come from the Scramble integration test.
+
+| Display | Copy list offset | Visible pixels | Captured content |
+| --- | --- | ---: | --- |
+| Pilot navigation | 0000 | 4,870 | Compass dots, pointer and labels |
+| Pilot warning scope | 8d0a | 1,034 | Four rings, crosshairs and marks |
+| Rear radar | 3706 | 4,337 | Sweep, contacts and tracking ring |
+| Rear tactical | 9a74 | 11,286 | Contact symbols, points and selection box |
+
+The compass bypasses the point driver. At 209a7 the game reflects a
+pair of offsets around the center. The loops at 2133c and 213e8 rotate
+the outer and inner ticks into four quadrants, scaling Y by 7/8 after
+rotation. The routine at 243f5 maps the visible pixels through the
+256-byte table at SS:[2e3a]. The host translates both the background
+and the captured ink. The Steam test compares the translated indices
+with the page when the blitter copies the instrument.
+
+The ring routine draws individual points. The host keeps these for
+verification and substitutes a smooth ellipse at the same position in
+the draw order for each solid ring. Dashed rings keep their dots.
+The tactical blitter supplies a source segment, a row base and one
+16-bit displacement per column. Source offsets wrap within the segment.
+A key of ffff copies every index. Otherwise the low byte specifies
+the transparent color. The tactical view has no outside opening, so
+the renderer can present a verified display on its own.
+
 ### Compositing and color
 
 The offscreen page segment is DS:[1ea0]. DS:[c978] holds the far pointer
@@ -371,8 +407,10 @@ palette index and coverage channel. This pass uses the guest sorting
 trees without a depth test. The final pass applies the live VGA palette.
 The indexed layer can be reused between simulator frames while the
 host updates the screen and palette. The raster texture's alpha channel
-selects native scenery, the attitude display, indexed cockpit art or opaque VGA. Outside
-the window, a matching PIC pixel uses the live palette. Changes from
+selects native scenery, a masked display, indexed cockpit art or opaque
+VGA. Masked pixels carry a display number in the green channel so
+geometry cannot cross into a neighboring opening. Outside the window,
+a matching PIC pixel uses the live palette. Changes from
 the panel artwork retain the simulator's color except where a verified
 needle restores the dial face.
 
@@ -386,8 +424,8 @@ needle restores the dial face.
 * DS:[007e] and DS:[0080] govern texturing and masked details. OpenGL
   uses the original PCX texel indices and the dynamic palette.
 
-The live path still runs both rasterizers. Radar displays, warning lights
-and the navigation display still use VGA. The optional Steam test banks
+The live path still runs both rasterizers. Instrument backgrounds and
+warning lights still use VGA. The optional Steam test banks
 the camera 45 degrees over cell (30, 42) in USAN01. It checks the last
 sky row and compares 256 heights and 225 tile IDs with the guest scratch
 grid.

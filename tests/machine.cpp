@@ -222,12 +222,17 @@ void test_steam(const fs::path &game) {
     require(frame->hud_pixels > 300 && frame->hud.glyphs > 10 && frame->hud.sprites &&
                 frame->needles.size() == 4,
             "incomplete pilot instruments");
-    require(frame->attitude && frame->attitude->pixels.size() == 4345 &&
-                frame->attitude->pixels.back().offset / 320 == 191 &&
-                frame->attitude->faces.size() == 3 && frame->attitude->marks.glyphs &&
-                frame->attitude->ring && frame->attitude->ring->radius == 14 &&
-                frame->attitude->ring->center.x == 160 && frame->attitude->ring->center.y == 166,
+    auto &attitude = frame->displays.at(Display::attitude);
+    require(attitude.pixels.size() == 4345 && attitude.pixels.back().offset / 320 == 191 &&
+                attitude.faces.size() == 3 && attitude.marks.glyphs && attitude.rings.size() == 1 &&
+                attitude.rings.front().radius == 14 && attitude.rings.front().center.x == 160 &&
+                attitude.rings.front().center.y == 166,
             "incomplete attitude display");
+    auto &warning = frame->displays.at(Display::warning);
+    require(warning.pixels.size() == 1034 && warning.rings.size() == 4 &&
+                warning.rings.front().radius == 5 && warning.rings.back().radius == 20 &&
+                warning.rings.front().center.y == 170 && warning.marks.strokes.size() >= 322,
+            "incomplete warning scope");
     require(!probe.frame()->window[145 * 320 + 160] && probe.frame()->window[60 * 320 + 160] &&
                 !probe.frame()->window[60 * 320 + 85],
             "instrument or canopy overlap");
@@ -247,8 +252,8 @@ void test_steam(const fs::path &game) {
                          frame->hud.strokes,
                          [](const Stroke &s) { return std::abs(s.x1 - s.x0) > 8 && s.y0 != s.y1; }),
             "missing banked HUD lines");
-    require(frame->attitude && frame->attitude->faces.size() == 3, "missing banked display");
-    auto &horizon = frame->attitude->faces.back().corners;
+    require(frame->displays.at(Display::attitude).faces.size() == 3, "missing banked display");
+    auto &horizon = frame->displays.at(Display::attitude).faces.back().corners;
     require(horizon[2].y != horizon[3].y, "attitude horizon did not bank");
     for (auto weapon : {"1", "2"}) {
         key(weapon);
@@ -268,10 +273,14 @@ void test_steam(const fs::path &game) {
     look("kp3", "CPFBL1.PIC", 162);
     look("kp2", "CPFDN1.PIC", 50);
     frame = probe.frame();
-    require(frame->attitude && frame->attitude->pixels.size() == 4561 &&
-                frame->attitude->pixels.back().offset / 320 == 83 && frame->attitude->ring &&
-                frame->attitude->ring->center.y == 55,
+    auto &lower = frame->displays.at(Display::attitude);
+    require(lower.pixels.size() == 4561 && lower.pixels.back().offset / 320 == 83 &&
+                lower.rings.size() == 1 && lower.rings.front().center.y == 55,
             "misplaced lower attitude display");
+    auto &nav = frame->displays.at(Display::navigation);
+    require(nav.pixels.size() == 4870 && nav.marks.glyphs >= 30 && nav.marks.strokes.size() > 250 &&
+                frame->displays.at(Display::warning).rings.at(0).center.y == 59,
+            "missing compass or lower warning scope");
     look("kp5", "CPFTP1.PIC", 150);
     look("'", "CPBTP1.PIC", 139);
     look("kp4", "CPBLT1.PIC", 110);
@@ -280,9 +289,20 @@ void test_steam(const fs::path &game) {
     look("kp3", "CPBBR1.PIC", 140);
     key("kp2");
     run(500);
-    require(!probe.frame(), "stale geometry on the radar panel");
+    frame = probe.frame();
+    require(frame && frame->panel == &assets.cockpits.at("CPBDN1.PIC") &&
+                std::ranges::count(frame->window, 1) == 0 && frame->displays.size() == 1,
+            "stale geometry on tactical panel");
+    auto &tactical = frame->displays.at(Display::tactical);
+    require(
+        tactical.pixels.size() == 11286 &&
+            std::ranges::any_of(tactical.marks.strokes, [](const Stroke &s) { return s.bitmap; }),
+        "missing tactical contacts");
     look("kp5", "CPBTP1.PIC", 139);
-    require(!probe.frame()->attitude, "stale attitude display in rear seat");
+    auto &radar = probe.frame()->displays.at(Display::radar);
+    require(probe.frame()->displays.size() == 1 && radar.pixels.size() == 4337 &&
+                radar.rings.size() == 1 && radar.rings.front().radius == 10,
+            "missing rear radar or stale pilot display");
     key("f6");
     run(500);
     frame = probe.frame();

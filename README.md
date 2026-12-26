@@ -79,11 +79,16 @@ the game's bitmap fonts and sprite. Bank the jet with keypad **4** or
 The pilot's central attitude display draws its moving horizon, pitch
 ladder and steering marks in OpenGL in both forward and downward views.
 
+The pilot's warning scope uses smooth range rings. Look down to see the
+navigation display with its rotating compass, waypoint, airspeed and Mach
+readouts. Switch to the rear seat for the forward radar display and
+look down for the tactical display. OpenGL draws the tracking marks
+and contact symbols using the game's current positions and palette.
+
 Scramble starts above the clouds, where the game skips the ground mesh.
-The DOS renderer still runs and supplies the other instruments, rotated
-HUD views, sky gradient, status messages and software effects. The rear
-seat's downward radar view uses VGA. Both paths still incur the CPU
-cost of the DOS renderer.
+The DOS renderer still supplies instrument backgrounds, warning lights,
+rotated HUD views, sky gradient, status messages and software effects.
+Both paths still incur the CPU cost of the DOS renderer.
 
 To reproduce the chase view without a visible window, run
 
@@ -155,8 +160,8 @@ ordering, transforms and projection with the simulator in F5. A test-only
 camera position below the clouds checks the terrain grid, cloud and
 water samples and land draws in F5 and F1. The test compares HUD pixels
 with the simulator during a bank and weapon changes. It also checks
-the horizon tilt, both attitude display positions, cockpit window masks
-and the rear radar view's VGA fallback.
+the horizon tilt, both attitude display positions, cockpit masks,
+navigation colors, radar rings and tactical contacts.
 The asset test decodes all cockpit pictures and builds a draw list for
 every model and world. To inspect the VGA output of a similar flight,
 capture a frame after 12 emulated seconds.

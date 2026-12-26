@@ -4,7 +4,6 @@
 #pragma once
 #include <array>
 #include <cstdint>
-#include <optional>
 #include <span>
 #include <vector>
 
@@ -42,11 +41,19 @@ struct Hud {
     void sprite(Port port, int x, int y, std::span<const std::uint8_t> bytes);
     void rasterize(std::span<std::uint8_t> image) const;
 
-  private:
     void dot(Port port, int x, int y, std::uint8_t color);
 };
 
-struct AttitudeDisplay {
+// The cockpit blitter identifies each opening by its run list offset.
+enum class Display : unsigned {
+    attitude = 0x917c,
+    navigation = 0,
+    warning = 0x8d0a,
+    radar = 0x3706,
+    tactical = 0x9a74
+};
+
+struct InstrumentDisplay {
     struct Point {
         int x, y;
     };
@@ -58,11 +65,15 @@ struct AttitudeDisplay {
         Point center;
         int radius;
         std::uint8_t color;
+        unsigned before, dots;
     };
-    std::uint8_t background;
+    struct Pixel {
+        unsigned offset;
+        std::uint8_t color, background;
+    };
     std::vector<Quad> faces;
-    std::optional<Ring> ring;
-    std::vector<DialPixel> pixels;
+    std::vector<Ring> rings;
+    std::vector<Pixel> pixels;
     Hud marks;
 };
 } // namespace fd

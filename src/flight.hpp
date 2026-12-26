@@ -17,7 +17,7 @@ struct FlightFrame {
     unsigned area() const { return width * height; }
     Scene scene;
     Hud hud;
-    std::optional<AttitudeDisplay> attitude;
+    std::map<Display, InstrumentDisplay> displays;
     std::vector<Needle> needles;
     unsigned hud_pixels = 0;
     std::vector<std::uint8_t> background, after;
@@ -70,8 +70,16 @@ class FlightCapture {
     const Assets &assets;
     bool verify, active = false;
     Hud *overlay = nullptr;
-    std::vector<std::uint8_t> attitude_page;
-    unsigned ring_first = 0, ring_last = 0;
+    struct Screen {
+        explicit Screen(Display id) : id(id) {}
+        Display id;
+        InstrumentDisplay display;
+        std::vector<std::uint8_t> base, expected, translation;
+        std::uint8_t clear = 0;
+        bool finished = false, solid_ring = false;
+    };
+    std::map<Display, Screen> screens;
+    Screen *screen = nullptr;
     unsigned buffer = 0, completed = 0;
     std::vector<uc_hook> hooks;
     FlightFrame pending, displayed;
@@ -85,6 +93,11 @@ class FlightCapture {
     void capture_stroke(bool point);
     void capture_bitmap(unsigned ds, bool text);
     void finish_hud();
+    void begin_display(Display id);
+    void finish_display();
+    void capture_ring(unsigned ds, unsigned pc);
+    void capture_compass(unsigned ds, unsigned pc);
+    void capture_symbol();
     void capture_attitude(unsigned ds, unsigned pc);
     void sky_row(unsigned ds, bool doubled);
     void project_sky(unsigned ds);
