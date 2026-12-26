@@ -6,10 +6,14 @@
 #include "scene.hpp"
 
 namespace fd {
-// A completed external view. The VGA rasterizer still runs, supplying both
+// A completed flight view. The VGA rasterizer still runs, supplying both
 // a fallback image and an independent reference for the native draws.
 struct FlightFrame {
-    static constexpr int width = 320, height = 170;
+    static constexpr int width = 320;
+    int height = 0, cx = 0, cy = 0;
+    const Picture *panel = nullptr;
+    std::vector<std::uint8_t> window;
+    unsigned area() const { return width * height; }
     Scene scene;
     std::vector<std::uint8_t> background, after;
     unsigned sky_page = 0;
@@ -46,7 +50,7 @@ class FlightCapture {
     };
     struct SkyRow {
         int u, v, du, dv;
-        unsigned quadrant;
+        unsigned quadrant, columns;
         bool doubled;
     };
     static constexpr unsigned sky_height = 304;
@@ -65,6 +69,8 @@ class FlightCapture {
 
     static void callback(uc_engine *, std::uint64_t, std::uint32_t, void *);
     void observe(unsigned pc);
+    void start_camera(unsigned ds);
+    void copy_mask();
     void sky_row(unsigned ds, bool doubled);
     void project_sky(unsigned ds);
     void terrain_grid(unsigned ds);

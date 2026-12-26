@@ -64,8 +64,10 @@ int lookup(vec2 sampleRG, vec4 base) {
 void main() {
     if (composite) {
         vec4 base = texture(raster, vec2(uvColor.x, 1.0-uvColor.y));
-        if (base.a > 0.5 || nearPlane == 0.0)
+        if (base.a > 0.75 || nearPlane == 0.0)
             color = base;
+        else if (base.a > 0.25)
+            color = texelFetch(palettes, ivec2(int(round(base.r * 255.0)), paletteRow), 0);
         else {
             int index = lookup(texture(geometry, uvColor.xy).rg, base);
             color = texelFetch(palettes, ivec2(index, paletteRow), 0);
@@ -214,12 +216,20 @@ void Renderer::present(const FlightFrame *frame, std::span<const std::uint32_t, 
     glUseProgram(program);
     glBindVertexArray(vao);
     if (frame && width == 320 && height == 200) {
-        // Keep palette indices until composition. RGB pixels with alpha 1
-        // belong to the HUD or software draws after the final model.
-        for (unsigned i = 0; i < frame->after.size(); ++i)
-            if ((frame->software.empty() || !frame->software[i]) &&
-                pixels[i] == palette[frame->after[i]])
-                pixels[i] = std::uint32_t(frame->background[i]) << 16;
+        // Alpha tags the source. Zero selects the projected scene,
+        // half selects indexed PIC artwork and one retains the VGA
+        // overlay, including needles, warning lamps and HUD symbology.
+        for (unsigned i = 0; i < pixels.size(); ++i) {
+            if (i < frame->after.size() && (!frame->panel || frame->window[i])) {
+                if ((frame->software.empty() || !frame->software[i]) &&
+                    pixels[i] == palette[frame->after[i]])
+                    pixels[i] = std::uint32_t(frame->background[i]) << 16;
+            } else if (frame->panel) {
+                unsigned index = frame->panel->indices[i];
+                if (index && pixels[i] == palette[index])
+                    pixels[i] = 0x80000000u | (index << 16);
+            }
+        }
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, textures[1]);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, palette_row, 256, 1, GL_BGRA, GL_UNSIGNED_BYTE,

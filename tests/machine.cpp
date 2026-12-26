@@ -199,7 +199,55 @@ void test_steam(const fs::path &game) {
     }
     key("f1");
     run(900);
-    require(!probe.frame(), "stale model capture in cockpit");
+    auto cockpit = [&](const char *name, int height) {
+        auto view = probe.frame();
+        require(view && view->panel == &assets.cockpits.at(name), name);
+        require(view->height == height && view->cx == 160 && view->cy == 56 &&
+                    view->window.size() == view->area() && (height == 50 || view->verified_samples),
+                "cockpit projection or samples");
+        auto count = std::ranges::count(view->window, 1);
+        std::cerr << name << " window " << count << " pixels\n";
+        require(count > 1000, "empty cockpit mask");
+        if (height != 50)
+            for (unsigned i = 0; i < view->area(); ++i)
+                require(!view->window[i] || view->panel->indices[i] == 0, "window over panel");
+    };
+    cockpit("CPFTP1.PIC", 150);
+    require(!probe.frame()->window[145 * 320 + 160] && probe.frame()->window[60 * 320 + 160] &&
+                !probe.frame()->window[60 * 320 + 85],
+            "instrument or canopy overlap");
+    {
+        TerrainTestCamera low(machine);
+        run(500);
+        cockpit("CPFTP1.PIC", 150);
+        require(probe.frame()->terrain_faces > 100, "terrain missing in cockpit");
+    }
+    key("numlock");
+    auto look = [&](const char *button, const char *name, int height) {
+        key(button);
+        run(500);
+        cockpit(name, height);
+    };
+    look("kp4", "CPFLT1.PIC", 110);
+    look("kp6", "CPFRT1.PIC", 110);
+    look("kp1", "CPFBR1.PIC", 162);
+    look("kp3", "CPFBL1.PIC", 162);
+    look("kp2", "CPFDN1.PIC", 50);
+    look("kp5", "CPFTP1.PIC", 150);
+    look("'", "CPBTP1.PIC", 139);
+    look("kp4", "CPBLT1.PIC", 110);
+    look("kp6", "CPBRT1.PIC", 110);
+    look("kp1", "CPBBL1.PIC", 140);
+    look("kp3", "CPBBR1.PIC", 140);
+    key("kp2");
+    run(500);
+    require(!probe.frame(), "stale geometry on the radar panel");
+    look("kp5", "CPBTP1.PIC", 139);
+    key("f6");
+    run(500);
+    frame = probe.frame();
+    require(frame && !frame->panel && frame->height == 199 && frame->cy == 100,
+            "full motion view missing");
 }
 } // namespace
 

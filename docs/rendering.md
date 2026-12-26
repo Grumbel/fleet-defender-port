@@ -169,7 +169,7 @@ before negation. On the front visit child 1, emit the node, then visit
 child 0. On the back visit child 0, emit only if two-sided, then visit
 child 1. This ordering also handles attached objects and coplanar details.
 
-## Live external views
+## Live flight views
 
 [FlightCapture](../src/flight.cpp) observes the simulator in F14.EXE when
 `--opengl` is active. The hooks read the guest without changing its code,
@@ -188,6 +188,7 @@ viewport or an unrecognized draw falls back to VGA.
 | d6da | Record the result of the DOS terrain pass |
 | 60eb | Match the resident model, capture its current instance and check its traversal |
 | 61b1 | Complete a model, including its nested calls, before its vertex cache is released |
+| 24290 | Apply cockpit window and instrument copy masks in presentation order |
 | 1e2cb | Publish the completed frame after the simulator copies the view to VGA |
 
 The host matches the entire model image in EMS against candidate disk
@@ -207,14 +208,16 @@ receives the live page. Each call supplies a starting UV pair and two
 signed increments in 8.8 fixed point. Each scratch column advances by
 twice the increments. The reduced detail loop advances twice as far
 and duplicates the sample. The optional 256-byte table translates
-palette indices by row. The verification path checks these samples
+palette indices by row. Full detail with translation processes groups
+of four columns. Other loops process groups of eight. Any remainder
+retains its previous contents. The verification path checks these samples
 before the game rotates the scratch page at DS:[1ea2] into the view.
 
 The native path inverts the rotation to draw one strip per sampled
-row. The scratch center is (pitch / 2, 152) and the screen center is
-(160, 85). The horizontal sampling rate is half the VGA rate. Adjacent
-rows interpolate in texture space with a 128-texel repeat. The shader
-retains the original row translations. Solid sky colors and unsampled
+row. The scratch center is (floor(pitch / 2), 152). The screen center
+comes from the active view. The horizontal sampling rate is half the
+VGA rate. Adjacent rows interpolate in texture space with a 128-texel
+repeat. The shader retains the original row translations. Solid sky colors and unsampled
 rows come from the VGA fallback.
 
 When DS:[2b00] is set, the game omits the ground mesh. Otherwise it
@@ -247,21 +250,56 @@ integer projections at +0c and +10. An F5 sample had 18 draws covering
 nine distinct files and 599 projected vertices. The GPU uses continuous
 homogeneous projection to retain detail at higher resolutions.
 
+### Cockpit views and masks
+
+DS:[ae94] selects the view and DS:[1c76] selects the seat. The clip
+rectangle is still being set up at d5ec. Read the projection center
+at 1eee2 and check the completed viewport at d66a. The fixed cockpit
+views use (160, 56). F6 and F8 use (160, 100) and 199 rows.
+
+| View | Keypad | Pilot picture and rows | Rear picture and rows |
+| --- | --- | --- | --- |
+| 0 | 5 | CPFTP1, 150 | CPBTP1, 139 |
+| 1 | 4 | CPFLT1, 110 | CPBLT1, 110 |
+| 2 | 6 | CPFRT1, 110 | CPBRT1, 110 |
+| 3 | 2 | CPFDN1, 50 | CPBDN1, VGA radar |
+| 4 | 1 | CPFBR1, 162 | CPBBL1, 140 |
+| 5 | 3 | CPFBL1, 162 | CPBBR1, 140 |
+
+The routine at 24290 copies selected spans from the offscreen page to
+VGA. Its far pointer addresses four words giving x, y, width and height.
+Each row contains pairs of words giving the number of pixels to skip
+and the number to copy. Bit 15 of the count ends the row, as does a
+zero count. Masks may extend below the active 3D viewport.
+
+During presentation the list at offset 10d0 describes the primary
+opening. The pilot's downward view uses 9970 and ce7c for its two
+corners. Subsequent instrument copies remove spans from the opening.
+The original PIC's index zero covers both glass and instruments, so
+using color alone would also expose scenery through the displays.
+The forward pilot view leaves 25,034 pixels of outside coverage in
+the observed Scramble frame.
+
 ### Compositing and color
 
 The offscreen page segment is DS:[1ea0]. DS:[c978] holds the far pointer
-to the active model destination. The host saves the 320×170 background
-after the sky pass and tracks software writes between the native
-terrain and model draws. Pixels that changed after the final model stay on top,
-as does the 30-line status strip. This comparison uses displayed colors,
-so a later write of the same color cannot be distinguished. Interleaved
-software effects may also have different occlusion at model edges.
+to the active model destination. The host saves the background for
+the active view after the sky pass and tracks software writes between
+the native terrain and model draws. Pixels that changed after the
+final model stay on top, as does the external view's status strip.
+The comparison uses displayed colors, so a later write of the same
+color cannot be distinguished. Interleaved software effects may also
+have different occlusion at model edges.
 
 The GPU draws scenery and models in submission order into an RG8 texture with a
 palette index and coverage channel. This pass uses the guest sorting
 trees without a depth test. The final pass applies the live VGA palette.
 The indexed layer can be reused between simulator frames while the
-host updates the screen and palette.
+host updates the screen and palette. The raster texture's alpha channel
+selects native scenery, indexed cockpit art or opaque VGA. Outside
+the window, a matching PIC pixel uses the live palette. Changes from
+the panel artwork, including moving needles and lights, retain the
+simulator's color.
 
 * DS:[2b3a] points to the color words for flat fills, points, lines and
   texture fallback. High byte 0xff selects a solid color. The span loop
@@ -273,8 +311,8 @@ host updates the screen and palette.
 * DS:[007e] and DS:[0080] govern texturing and masked details. OpenGL
   uses the original PCX texel indices and the dynamic palette.
 
-The live path still runs both rasterizers. Cockpit graphics and HUD
-composition remain in software. The optional Steam test places the
+The live path still runs both rasterizers. The DOS code still draws
+dynamic instruments and the HUD. The optional Steam test places the
 camera over cell (30, 42) in USAN01 to exercise the terrain pass and
 compares 256 heights and 225 tile IDs with the guest scratch grid.
 

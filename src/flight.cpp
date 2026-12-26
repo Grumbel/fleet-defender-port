@@ -11,20 +11,31 @@ namespace {
 constexpr unsigned start_view = 0xd5ec, draw = 0x60eb, finish = 0x61b1, present = 0x1e2cb;
 constexpr unsigned sky = 0x8110, sky_low = 0x8262, rotate_sky = 0x1eee2, sky_done = 0xd66a;
 constexpr unsigned grid = 0x99eb, face = 0x87ae, second_face = 0x8924, terrain_done = 0xd6da;
-constexpr unsigned area = FlightFrame::width * FlightFrame::height;
+constexpr unsigned masked_copy = 0x24290;
 
 using Bytes = std::span<const std::uint8_t>;
 std::uint16_t word(Bytes b, unsigned offset) { return b[offset] | (b[offset + 1] << 8); }
 std::int32_t integer(Bytes b, unsigned offset) {
     return std::int32_t(word(b, offset) | (std::uint32_t(word(b, offset + 2)) << 16));
 }
+// Project Q14 camera coordinates relative to the complete 320x200
+// framebuffer. Cockpit and external views have different origins.
+Vec3 project(std::int32_t x, std::int32_t y, std::int32_t z, int cx, int cy) {
+    float depth = z / 16384.f;
+    return {(x / 64.f + (cx - 160) * depth) / 160, ((100 - cy) * depth - y / 64.f) / 100, depth};
+}
+
+bool full_width(Bytes viewport, int height) {
+    return integer(viewport, 0) == 0 && integer(viewport, 4) == 0 &&
+           integer(viewport, 8) == FlightFrame::width - 1 && integer(viewport, 12) == height;
+}
 } // namespace
 
 FlightCapture::FlightCapture(Machine &m, const Assets &a, bool verify)
     : machine(m), assets(a), verify(verify) {
-    constexpr unsigned locations[]{start_view,   sky,  sky_low, rotate_sky,
-                                   sky_done,     grid, face,    second_face,
-                                   terrain_done, draw, finish,  present};
+    constexpr unsigned locations[]{start_view, sky,         sky_low,     rotate_sky,   sky_done,
+                                   grid,       face,        second_face, terrain_done, draw,
+                                   finish,     masked_copy, present};
     hooks.reserve(std::size(locations));
     try {
         machine.check(uc_ctl_flush_tb(machine.uc_));
@@ -89,14 +100,12 @@ void FlightCapture::observe(unsigned pc) {
             m.log_once("unrecognized F14.EXE, using VGA");
             return;
         }
-        // Only the full-width external view has this buffer layout.
-        active = m.peek16(ds + 0x1c84) == 320 && m.peek16(ds + 0x1c86) == 170;
-        buffer = 16u * m.peek16(ds + 0x1ea0);
-        return;
+        return start_camera(ds);
     }
     if (pc == present) {
         displayed = {};
-        if (active && !pending.after.empty() && !pending.scene.batches.empty()) {
+        if (active && !pending.after.empty() && !pending.scene.batches.empty() &&
+            (!pending.panel || std::ranges::find(pending.window, 1) != pending.window.end())) {
             displayed = std::move(pending);
             displayed.serial = ++completed;
         }
@@ -106,17 +115,27 @@ void FlightCapture::observe(unsigned pc) {
     if (!active)
         return;
     switch (pc) {
+    case masked_copy:
+        if (pending.panel)
+            copy_mask();
+        return;
     case sky:
     case sky_low:
         return sky_row(ds, pc == sky_low);
     case rotate_sky:
         return project_sky(ds);
     case sky_done: {
+        auto viewport = m.read(ds + 0x10a, 20);
+        if (!full_width(viewport, pending.height) || word(viewport, 16) != pending.cx ||
+            word(viewport, 18) != pending.cy) {
+            active = false;
+            return;
+        }
         pending.near_plane = integer(m.read(ds + 0x46, 4), 0) / 16384.f;
         if (pending.near_plane <= 0)
             throw std::runtime_error("invalid camera clipping");
-        pending.background = pending.after = m.read(buffer, area);
-        pending.software.resize(area);
+        pending.background = pending.after = m.read(buffer, pending.area());
+        pending.software.resize(pending.area());
         auto tint = m.read(ds + m.peek16(ds + 0x284), 256);
         std::ranges::copy(tint, pending.tint.begin());
         return;
@@ -137,13 +156,55 @@ void FlightCapture::observe(unsigned pc) {
         end_object(ctx, nested);
 }
 
+void FlightCapture::start_camera(unsigned ds) {
+    auto &m = machine;
+    if (m.peek16(ds + 0x1c84) != FlightFrame::width)
+        return;
+    pending.height = m.peek16(ds + 0x1c86);
+    if (pending.height <= 0 || pending.height > 200)
+        return;
+    buffer = 16u * m.peek16(ds + 0x1ea0);
+    unsigned view = m.peek16(ds + 0xae94), seat = m.peek16(ds + 0x1c76);
+    if (view < 6 && seat < 2) {
+        // The pilot's rear-left view uses the right-hand picture.
+        static constexpr const char *names[2][6]{
+            {"CPFTP1.PIC", "CPFLT1.PIC", "CPFRT1.PIC", "CPFDN1.PIC", "CPFBR1.PIC", "CPFBL1.PIC"},
+            {"CPBTP1.PIC", "CPBLT1.PIC", "CPBRT1.PIC", "CPBDN1.PIC", "CPBBL1.PIC", "CPBBR1.PIC"}};
+        if (seat == 1 && view == 3)
+            return; // the rear instrument panel has no outside view
+        pending.panel = &assets.cockpits.at(names[seat][view]);
+        pending.window.resize(pending.area());
+    } else if (pending.height != 170 && pending.height != 199)
+        return;
+    active = true;
+}
+
+// The cockpit blitter copies selected runs from the offscreen page.
+// Instrument runs can overlap the main mask and take priority over it.
+void FlightCapture::copy_mask() {
+    auto &m = machine;
+    auto sp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_SP));
+    auto args = m.read(sp, 8);
+    auto caller = Machine::linear(word(args, 2), word(args, 0));
+    if (caller < 0x17595 || caller > 0x17728)
+        return;
+    unsigned offset = word(args, 4);
+    bool outside = offset == 0x10d0 || offset == 0x9970 || offset == 0xce7c;
+    // These run lists are in conventional RAM. Bound the reader
+    // to the current segment and avoid copying its unused tail.
+    unsigned base = 16u * word(args, 6);
+    if (base + 65536 > 0xa0000)
+        throw std::runtime_error("invalid cockpit mask segment");
+    apply_mask(Bytes(m.memory_ + base, 65536).subspan(offset), pending.window, outside);
+}
+
 // Between native passes, retain software effects until another captured
 // draw overwrites them. The guest page provides the comparison baseline.
 void FlightCapture::track_changes(bool software) {
     if (pending.after.empty())
         throw std::runtime_error("missing scenery pass");
-    auto pixels = machine.read(buffer, area);
-    for (unsigned i = 0; i < area; ++i)
+    auto pixels = machine.read(buffer, pending.area());
+    for (unsigned i = 0; i < pending.area(); ++i)
         if (pixels[i] != pending.after[i])
             pending.software[i] = software;
     pending.after = std::move(pixels);
@@ -169,23 +230,32 @@ void FlightCapture::sky_row(unsigned ds, bool doubled) {
     }
     pitch = width;
     auto y = offset / pitch;
+    // The translated full-detail loop writes groups of four.
+    // The other loops write eight at a time and leave any tail
+    // of an unaligned scratch row untouched.
+    auto translation = word(args, 14);
+    unsigned group = translation && !doubled ? 4 : 8;
     rows[y] = {word(args, 0),
                word(args, 2),
                2 * std::int16_t(word(args, 4)),
                2 * std::int16_t(word(args, 6)),
                quadrant,
+               pitch - pitch % group,
                doubled};
     auto table = pending.sky_maps.begin() + y * 256;
-    if (auto seg = word(args, 14))
-        std::ranges::copy(m.read(16u * seg, 256), table);
+    if (translation)
+        std::ranges::copy(m.read(16u * translation, 256), table);
     else
         std::iota(table, table + 256, 0);
 }
 
 void FlightCapture::project_sky(unsigned ds) {
+    auto &m = machine;
+    // The guest updates the clip rectangle after entering the view.
+    pending.cx = m.peek16(ds + 0x11a);
+    pending.cy = m.peek16(ds + 0x11c);
     if (rows.empty())
         return;
-    auto &m = machine;
     auto bp = Machine::linear(m.reg(UC_X86_REG_SS), m.reg(UC_X86_REG_BP));
     // Invert the scratch-page sampler. The VGA image has rectangular
     // pixels and the scratch image has half the horizontal resolution.
@@ -198,9 +268,9 @@ void FlightCapture::project_sky(unsigned ds) {
                           : std::vector<std::uint8_t>{};
     auto &scene = pending.scene;
     for (auto &[y, row] : rows) {
-        auto [u, v, du, dv, quadrant, doubled] = row;
+        auto [u, v, du, dv, quadrant, columns, doubled] = row;
         if (verify) {
-            for (unsigned x = 0; x < pitch; ++x) {
+            for (unsigned x = 0; x < columns; ++x) {
                 int i = doubled ? x & ~1u : x;
                 int tx = ((u + i * du) >> 8) & 127, ty = ((v + i * dv) >> 8) & 127;
                 auto index = pending.sky_texels[quadrant + 256 * ty + tx];
@@ -211,8 +281,8 @@ void FlightCapture::project_sky(unsigned ds) {
         }
         scene.batches.push_back({unsigned(scene.vertices.size()), 4});
         for (unsigned k = 0; k < 4; ++k) {
-            float x = (k == 1 || k == 2) ? pitch : 0;
-            float a = x - pitch / 2.f, b = y + (k >= 2 ? 0.5f : -0.5f) - 152;
+            float x = (k == 1 || k == 2) ? columns : 0;
+            float a = x - float(pitch / 2), b = y + (k >= 2 ? 0.5f : -0.5f) - 152;
             float dx = (c * a + s * b * 8 / 9) / det;
             float dy = (c * b / 2 - s * a) / det;
             // Each edge lies halfway to the adjacent sample. Unwrap
@@ -224,12 +294,12 @@ void FlightCapture::project_sky(unsigned ds) {
                                    : row;
             auto texel = [&](int start, int step, int other, int increment) {
                 float slope = (increment - step) / 256.f;
-                float mid = (other - start) / 256.f + slope * pitch / 2;
+                float mid = (other - start) / 256.f + slope * (pitch / 2);
                 return (start + step * x) / 256 + 0.5f * (std::remainder(mid, 128.f) + slope * a);
             };
             constexpr float z = 1024;
             scene.vertices.push_back(
-                {{dx * z / 160, (15 - dy) * z / 100, z},
+                {{(pending.cx - 160 + dx) * z / 160, (100 - pending.cy - dy) * z / 100, z},
                  {texel(u, du, next.u, next.du), texel(v, dv, next.v, next.dv), 0},
                  {float(assets.cloud_page), float(quadrant), float(3 + y)}});
         }
@@ -290,9 +360,8 @@ void FlightCapture::terrain_face(unsigned ds) {
     for (unsigned i = 0; i < count; ++i) {
         auto p = Machine::linear(word(pointers, i * 4 + 2), word(pointers, i * 4));
         auto vertex = m.read(p, 28);
-        float x = integer(vertex, 0) / 16384.f, y = integer(vertex, 4) / 16384.f;
-        float z = integer(vertex, 8) / 16384.f;
-        positions[i] = {256 * x / 160, (15 * z - 256 * y) / 100, z};
+        positions[i] = project(integer(vertex, 0), integer(vertex, 4), integer(vertex, 8),
+                               pending.cx, pending.cy);
         cmd.corners.push_back({std::uint8_t(i), 0, vertex[24], vertex[26]});
     }
     pending.scene.append(cmd, positions, page, true);
@@ -307,8 +376,7 @@ void FlightCapture::begin_object(unsigned ds, unsigned context, bool nested) {
     };
     auto viewport = m.read(ds + 0x10a, 20);
     if (Machine::linear(m.peek16(ds + 0xc97a), m.peek16(ds + 0xc978)) != buffer ||
-        integer(viewport, 0) != 0 || integer(viewport, 4) != 0 || integer(viewport, 8) != 319 ||
-        integer(viewport, 12) != 170) {
+        !full_width(viewport, pending.height)) {
         active = false;
         return;
     }
@@ -378,10 +446,7 @@ void FlightCapture::begin_object(unsigned ds, unsigned context, bool nested) {
         }
         if (verify)
             item.camera.push_back(camera);
-        float x = camera[0] / 16384.f, y = camera[1] / 16384.f, z = camera[2] / 16384.f;
-        // Homogeneous x and y relative to the complete 320x200 framebuffer.
-        item.positions.push_back(
-            {(256 * x + (item.cx - 160) * z) / 160, ((100 - item.cy) * z - 256 * y) / 100, z});
+        item.positions.push_back(project(camera[0], camera[1], camera[2], item.cx, item.cy));
     }
     if (nested) {
         auto offset = std::uint16_t(item.object - parent.object);

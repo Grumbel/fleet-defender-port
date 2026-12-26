@@ -44,8 +44,8 @@ window, input and audio. No external DOSBox installation is needed.
 `F14.COM` starts in `C:\F14GOLD`, with the CD mounted read-only as
 `D:` (label `FD`). It calls `PLAYFLC.EXE` for the movie, `F.EXE` for
 the menus and `F14.EXE` for the simulator. The original software
-renderer supplies the default display. OpenGL is available for external
-flight views and in a standalone model and terrain viewer.
+renderer supplies the default display. OpenGL is available for cockpit
+and external views and in a standalone asset viewer.
 
 The tested path on x86-64 Linux covers the intro, menus, Scramble,
 cockpit and view changes. Campaigns, full missions and physical joystick
@@ -63,13 +63,20 @@ Take Off (**T**), then press **F5** for the external chase camera.
 nix run . -- --opengl --skip-intro
 ```
 
-The simulator supplies the camera, poses, loadout, draw order and palette
-for each frame. In supported 320×170 external views, OpenGL draws the
-clouds, water, textured terrain and 3DZ models at window resolution.
+Press **'** (apostrophe) to switch between pilot and radar intercept
+officer. With **Num Lock** enabled in the game, use keypad **4** and
+**6** to look left and right, **1** and **3** to look back, **2** to
+look down and **5** to face forward. If those keys steer the jet,
+toggle **Num Lock** once. Scripted runs accept `--key 11000:numlock`.
+
+OpenGL draws clouds, water, textured terrain and 3DZ models at window
+resolution using the simulator's camera, draw order and palette.
+Cockpit views use the original indexed panel art and window masks.
 Scramble starts above the clouds, where the game skips the ground mesh.
-The DOS renderer still runs and supplies the sky gradient, instruments,
-status bar, software effects and other views. This mode targets visual
-detail and still pays the CPU cost of the DOS renderer.
+The DOS renderer still runs and supplies moving instruments, HUD,
+sky gradient, status messages and software effects. The rear seat's
+downward radar view uses VGA. Both rendering paths still incur the
+CPU cost of the DOS renderer.
 
 To reproduce the chase view without a visible window, run
 
@@ -87,7 +94,7 @@ requires SDL's offscreen driver and a working EGL implementation.
 ## Inspect models, terrain and cockpits in OpenGL
 
 Open the assembled Tomcat, select a single model, list assets or validate
-the models, worlds and referenced textures without opening a window.
+the models, worlds, cockpit pictures and textures without opening a window.
 
 ```sh
 nix run .#viewer
@@ -139,9 +146,11 @@ The flight test uses a temporary state directory. It checks audio,
 clicks Scramble, takes off, changes views and compares native surface
 ordering, transforms and projection with the simulator in F5. A test-only
 camera position below the clouds checks the terrain grid, cloud and
-water samples and land draws before returning to the cockpit. The asset
-test builds a draw list for every model and world. To inspect the VGA
-output of a similar flight, capture a frame after 12 emulated seconds.
+water samples and land draws in F5 and F1. The test visits both seats,
+checks the window masks and verifies the radar view falls back to VGA.
+The asset test decodes all cockpit pictures and builds a draw list for
+every model and world. To inspect the VGA output of a similar flight,
+capture a frame after 12 emulated seconds.
 
 ```sh
 nix run . -- --headless --skip-intro --state-dir "$(mktemp -d)" \

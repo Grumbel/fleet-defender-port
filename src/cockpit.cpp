@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "cockpit.hpp"
+#include <algorithm>
 #include <stdexcept>
 
 namespace fd {
@@ -116,5 +117,31 @@ Picture decode_cockpit(Bytes bytes) {
             "unsupported cockpit PIC layout");
     picture.indices = unpack(image.subspan(5));
     return picture;
+}
+
+void apply_mask(Bytes bytes, std::span<std::uint8_t> window, bool outside) {
+    require(bytes.size() >= 8, "truncated cockpit mask");
+    unsigned x = word(bytes, 0), y = word(bytes, 2), width = word(bytes, 4),
+             height = word(bytes, 6);
+    require(x + width <= Picture::width && y + height <= Picture::height, "invalid cockpit mask");
+    if (!width || !height)
+        return;
+    bytes = bytes.subspan(8);
+    for (unsigned row = 0; row < height; ++row) {
+        unsigned column = x;
+        for (;;) {
+            require(bytes.size() >= 4, "truncated cockpit run");
+            column += word(bytes, 0);
+            unsigned packed = word(bytes, 2), count = packed & 0x7fff;
+            bytes = bytes.subspan(4);
+            require(column + count <= x + width, "cockpit run exceeds row");
+            unsigned start = (y + row) * Picture::width + column;
+            if (start + count <= window.size())
+                std::fill_n(window.begin() + start, count, outside);
+            column += count;
+            if (!count || (packed & 0x8000))
+                break;
+        }
+    }
 }
 } // namespace fd

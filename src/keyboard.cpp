@@ -116,7 +116,7 @@ std::optional<std::uint16_t> key_by_name(std::string_view name) {
         {"up", 0xe048},     {"down", 0xe050},   {"left", 0xe04b},    {"right", 0xe04d},
         {"home", 0xe047},   {"end", 0xe04f},    {"pageup", 0xe049},  {"pagedown", 0xe051},
         {"insert", 0xe052}, {"delete", 0xe053}, {"kpenter", 0xe01c}, {"kp/", 0xe035},
-        {"kp*", 0x37}};
+        {"kp*", 0x37},      {"numlock", 0x45}};
     for (const auto &entry : names)
         if (entry.name == key)
             return entry.code;

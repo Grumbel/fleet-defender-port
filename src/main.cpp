@@ -53,7 +53,7 @@ Run Fleet Defender Gold from the directory containing F14GOLD and CD.
 The default is ~/games/SteamLibrary/steamapps/common/Fleet Defender
 
   --skip-intro         skip the opening movie
-  --opengl             render external scenery and models in OpenGL (experimental)
+  --opengl             render flight views in OpenGL (experimental)
   --fullscreen         start fullscreen (Alt+Enter toggles)
   --square-pixels      show the original 320x200 pixels without 4:3 correction
   --joystick NAME      use a matching joystick or "none"

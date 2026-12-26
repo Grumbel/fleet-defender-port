@@ -15,4 +15,5 @@ struct Picture {
 };
 
 Picture decode_cockpit(std::span<const std::uint8_t> bytes);
+void apply_mask(std::span<const std::uint8_t> bytes, std::span<std::uint8_t> window, bool outside);
 } // namespace fd

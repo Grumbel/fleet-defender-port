@@ -97,6 +97,23 @@ void check_composition() {
     draw(&frame);
     expect(32, 32, palette[1]);
     frame.software.clear();
+    // A canopy upright over native scenery stays opaque even when
+    // the panel and software sky share the same palette index.
+    Picture panel;
+    panel.indices.assign(320 * 200, 1);
+    frame.panel = &panel;
+    frame.window.assign(frame.after.size(), 0);
+    draw(&frame);
+    expect(32, 32, palette[1]);
+    std::ranges::fill(frame.window, 1);
+    draw(&frame);
+    expect(32, 32, palette[3]);
+    // Live gauges can change the static panel color.
+    std::ranges::fill(frame.window, 0);
+    std::ranges::fill(panel.indices, 2);
+    draw(&frame);
+    expect(32, 32, palette[1]);
+    frame.panel = nullptr;
     // A later HUD draw overwrites the original model and must win.
     std::ranges::fill(frame.after, 2);
     draw(&frame);

@@ -36,7 +36,7 @@
       apps = eachSystem (system: {
         viewer = {
           type = "app";
-          meta.description = "Inspect Fleet Defender Gold models and terrain in OpenGL";
+          meta.description = "Inspect Fleet Defender Gold models, terrain and cockpits in OpenGL";
           program = "${self.packages.${system}.port}/bin/fleet-defender-viewer";
         };
       });

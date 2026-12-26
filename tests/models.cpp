@@ -106,6 +106,25 @@ void cockpit_test() {
     reject(decode_cockpit, data);
 }
 
+void mask_test() {
+    // Two spans in the first row, one in the next, then an empty
+    // row. The second row extends below the active flight viewport.
+    std::vector<std::uint8_t> data{2, 0, 0, 0,   8, 0, 3, 0,   1, 0, 3, 0,
+                                   2, 0, 2, 128, 0, 0, 8, 128, 8, 0, 0, 128};
+    std::array<std::uint8_t, Picture::width> row{};
+    auto apply = [&](auto bytes) { apply_mask(bytes, row, true); };
+    apply(data);
+    require(!row[2] && row[3] && row[5] && !row[6] && !row[7] && row[8] && row[9] && !row[10],
+            "incorrect cockpit spans");
+    apply_mask(data, row, false);
+    require(!row[3] && !row[9], "instrument did not cover window");
+    reject(apply, std::span(data).first(15));
+    data[10] = 9;
+    reject(apply, data);
+    data[1] = 2;
+    reject(apply, data);
+}
+
 void world_test() {
     std::vector<std::uint8_t> data(862992);
     data[2] = 63;
@@ -157,6 +176,7 @@ int main() try {
     texture_test();
     world_test();
     cockpit_test();
+    mask_test();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;
