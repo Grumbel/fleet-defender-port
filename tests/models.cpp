@@ -43,7 +43,7 @@ void model_test() {
         reject(decode_3dz, std::span(data).first(i));
     for (auto offset : {36, 62, 68, 79}) {
         auto bad = data;
-        bad[offset] = offset == 36 ? 0 : 254;
+        bad.at(offset) = offset == 36 ? 0 : 254;
         reject(decode_3dz, bad);
     }
 

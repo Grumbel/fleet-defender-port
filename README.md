@@ -44,7 +44,7 @@ window, input and audio. No external DOSBox installation is needed.
 `F14.COM` starts in `C:\F14GOLD`, with the CD mounted read-only as
 `D:` (label `FD`). It calls `PLAYFLC.EXE` for the movie, `F.EXE` for
 the menus and `F14.EXE` for the simulator. The original software
-renderer draws the flight. Native OpenGL and VR are future work.
+renderer draws the flight. The standalone viewer uses native OpenGL.
 
 The tested path on x86-64 Linux covers the intro, menus, Scramble,
 cockpit and view changes. Campaigns, full missions and physical joystick
@@ -52,11 +52,37 @@ calibration remain unverified. Sound support targets the Steam edition's
 AdLib and 8-bit Sound Blaster driver. The Windows multimedia extras are
 outside this runtime.
 
+## Inspect models in OpenGL
+
+Open the assembled Tomcat, select a single model, list assets or validate
+all the model files and referenced textures without opening a window.
+
+```sh
+nix run .#viewer
+nix run .#viewer -- --model MIG23EX
+nix run .#viewer -- --list
+nix run .#viewer -- --check
+SDL_VIDEO_DRIVER=offscreen nix run .#viewer -- --screenshot /tmp/f14.png
+```
+
+The viewer accepts the same optional Steam directory as the game. It
+requires OpenGL 3.3 core for drawing. Drag with the left mouse button to
+orbit and scroll to zoom. Use **Left** and **Right** to browse, **Space**
+to sweep the assembled Tomcat's wings, **T** to toggle textures, **W** for
+wireframe, **R** to reset the view and **Esc** to exit.
+
+The preview uses a fixed loadout and the palettes embedded in the PCX
+files. Single files are shown with zeroed animation state. Some are parts
+of larger objects or only visible under specific flight conditions.
+The [rendering notes](docs/rendering.md) cover the model format, world
+files, guest addresses and comparison with the simulator.
+
 ## Build and test
 
 `nix flake check` builds the port and runs the standalone tests, including
-a small DOS program assembled with NASM. To include the local Steam
-integration test, use the development shell.
+a small DOS program assembled with NASM, malformed asset checks and an
+offscreen OpenGL pixel test. To include the local Steam integration tests,
+use the development shell.
 
 ```sh
 nix develop
@@ -66,9 +92,11 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-The integration test uses a temporary state directory. It checks audio,
-clicks Scramble, takes off and changes the view. To inspect the VGA
-output of a similar run, capture a frame after 12 emulated seconds.
+The flight test uses a temporary state directory. It checks audio,
+clicks Scramble, takes off, changes views and compares native surface
+ordering with the simulator in F5. The asset test builds a draw list for
+every model. To inspect the VGA output of a similar flight, capture a
+frame after 12 emulated seconds.
 
 ```sh
 nix run . -- --headless --skip-intro --state-dir "$(mktemp -d)" \

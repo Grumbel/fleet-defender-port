@@ -1,0 +1,186 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "scene.hpp"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <numbers>
+
+namespace fd {
+Assets::Assets(const Drive &drive) {
+    for (auto &file : drive.list("*.3DZ")) {
+        try {
+            auto &model =
+                models.emplace(file.name, decode_3dz(drive.load(file.name))).first->second;
+            if (!model.texture.empty() && !pages.contains(model.texture)) {
+                pages.emplace(model.texture, textures.size());
+                textures.push_back(decode_pcx(drive.load(model.texture)));
+            }
+        } catch (const std::exception &error) {
+            throw std::runtime_error(file.name + ": " + error.what());
+        }
+    }
+    if (models.empty() || textures.empty())
+        throw std::runtime_error("missing models or textures in F14GOLD");
+}
+
+void Assets::describe() const {
+    unsigned vertices = 0, nodes = 0;
+    std::array<unsigned, 7> counts{};
+    for (auto &[name, m] : models) {
+        vertices += m.vertices.size();
+        nodes += m.nodes.size();
+        for (auto &node : m.nodes)
+            for (auto &cmd : node.commands)
+                ++counts[unsigned(cmd.op)];
+    }
+    std::cout << models.size() << " models, " << textures.size() << " textures, " << vertices
+              << " vertices, " << nodes << " nodes\n";
+    for (unsigned i = 0; i < counts.size(); ++i)
+        std::cout << "op " << i << "  " << counts[i] << '\n';
+}
+
+std::array<Vec3, 3> View::basis() const {
+    float c = std::cos(heading), s = std::sin(heading), u = std::cos(elevation),
+          v = std::sin(elevation);
+    return {Vec3{c, 0, -s}, Vec3{-s * v, u, -c * v}, Vec3{s * u, v, c * u}};
+}
+
+namespace {
+Vec3 rotate(Vec3 v, unsigned axis, float angle) {
+    // Heading rotates z into x, pitch y into z, roll x into y.
+    constexpr int first[] = {2, 1, 0};
+    int a = first[axis], b = (a + 1) % 3;
+    float c = std::cos(angle), s = std::sin(angle), x = v[a];
+    v[a] = c * x - s * v[b];
+    v[b] = s * x + c * v[b];
+    return v;
+}
+
+Vec3 position(const Model &model, const Vertex &vertex, const State &state) {
+    Vec3 v;
+    for (int k = 0; k < 3; ++k)
+        v[k] = vertex.position[k] + (vertex.displacement ? state[vertex.displacement + k] : 0);
+    if (vertex.group) {
+        auto &joint = model.joints[vertex.group - 1];
+        v = rotate(v, joint.axis, state[joint.slot] * std::numbers::pi_v<float> / 32768);
+        for (int k = 0; k < 3; ++k)
+            v[k] += joint.origin[k];
+    }
+    return v;
+}
+
+std::vector<Coord> viewpoints(const Model &model, Vec3 eye, const State &state) {
+    std::vector<Coord> result;
+    auto append = [&](Vec3 v) {
+        Coord local;
+        for (int k = 0; k < 3; ++k)
+            local[k] = std::int16_t(std::round(std::clamp(v[k], -32768.f, 32767.f)));
+        result.push_back(local);
+    };
+    append(eye);
+    for (auto &joint : model.joints) {
+        Vec3 v = eye;
+        for (int k = 0; k < 3; ++k)
+            v[k] -= joint.origin[k];
+        append(rotate(v, joint.axis, -state[joint.slot] * std::numbers::pi_v<float> / 32768));
+    }
+    return result;
+}
+
+// A static loadout for inspecting the articulated Tomcat. Runtime slots can
+// point at different stores, or at nothing, depending on the mission.
+const std::map<unsigned, std::string> stores{
+    {1, "SDWNDR3.3DZ"},  {2, "SDWNDR3.3DZ"},   {3, "SDWNDR3.3DZ"},   {4, "SDWNDR3.3DZ"},
+    {5, "FUELTANK.3DZ"}, {6, "FUELTANK.3DZ"},  {7, "SPARROW3.3DZ"},  {8, "SPARROW3.3DZ"},
+    {9, "SPARROW3.3DZ"}, {10, "SPARROW3.3DZ"}, {13, "F14LT103.3DZ"}, {14, "F14RT103.3DZ"}};
+
+struct Builder {
+    const Assets &assets;
+    const View &view;
+    float radius;
+    Scene scene;
+
+    void submit(const Model &model, Vec3 origin, const State &state, bool assembled) {
+        Vec3 eye = view.basis()[2];
+        for (int k = 0; k < 3; ++k)
+            eye[k] = eye[k] * radius * 3.f - origin[k];
+        auto page = model.texture.empty() ? 0u : assets.pages.at(model.texture);
+        std::vector<Vec3> positions;
+        for (auto &vertex : model.vertices) {
+            auto v = position(model, vertex, state);
+            for (int k = 0; k < 3; ++k)
+                v[k] += origin[k];
+            positions.push_back(v);
+        }
+        for (auto id : model.draw_order(viewpoints(model, eye, state))) {
+            for (auto &cmd : model.nodes[id].commands) {
+                if (!cmd.enabled(state))
+                    continue;
+                if (cmd.op == Op::attachment) {
+                    if (assembled && stores.contains(cmd.attachment))
+                        submit(assets.models.at(stores.at(cmd.attachment)),
+                               positions[cmd.corners[0].vertex], {}, false);
+                    continue;
+                }
+                if (cmd.op == Op::masked && !view.textured)
+                    continue;
+                float mode = 0;
+                if (view.textured && cmd.op >= Op::textured)
+                    mode = cmd.op == Op::masked ? 2 : 1;
+                scene.batches.push_back(
+                    {unsigned(scene.vertices.size()), unsigned(cmd.corners.size())});
+                for (auto &corner : cmd.corners) {
+                    auto v = positions[corner.vertex];
+                    for (auto &x : v)
+                        x /= radius;
+                    auto index = cmd.op == Op::shaded ? corner.color : cmd.color;
+                    scene.vertices.push_back({v,
+                                              {float(corner.u), float(corner.v), float(index)},
+                                              {float(page), float(cmd.bias), mode}});
+                }
+            }
+        }
+    }
+};
+} // namespace
+
+Scene make_scene(const Assets &assets, const std::string &name, const View &view) {
+    if (name == "F14") {
+        Builder builder{assets, view, 385, {}};
+        for (auto part : {"F14L09C.3DZ", "F14MNS1H.3DZ", "F14MPS1H.3DZ", "F14R09C.3DZ"}) {
+            State state{};
+            state[14] = std::int16_t(view.sweep * (part[3] == 'L' ? 1 : -1) * 65536 / 360);
+            builder.submit(assets.models.at(part), {}, state, true);
+        }
+        return std::move(builder.scene);
+    }
+    const auto &model = assets.models.at(name);
+    // The guest radius is for culling the complete object. Fit individual
+    // parts (often far from the origin) to their own rest-pose bounds.
+    Vec3 center{};
+    float radius = 1;
+    if (!model.vertices.empty()) {
+        auto lo = position(model, model.vertices.front(), {});
+        auto hi = lo;
+        for (auto &vertex : model.vertices) {
+            Vec3 v = position(model, vertex, {});
+            for (int k = 0; k < 3; ++k) {
+                lo[k] = std::min(lo[k], v[k]);
+                hi[k] = std::max(hi[k], v[k]);
+            }
+        }
+        for (int k = 0; k < 3; ++k)
+            center[k] = -(lo[k] + hi[k]) / 2;
+        for (auto &vertex : model.vertices) {
+            Vec3 v = position(model, vertex, {});
+            radius =
+                std::max(radius, std::hypot(v[0] + center[0], v[1] + center[1], v[2] + center[2]));
+        }
+    }
+    Builder builder{assets, view, radius, {}};
+    builder.submit(model, center, {}, false);
+    return std::move(builder.scene);
+}
+} // namespace fd

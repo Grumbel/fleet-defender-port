@@ -23,14 +23,23 @@
               ];
             };
             nativeBuildInputs = [ pkgs.cmake pkgs.pkg-config pkgs.nasm ];
-            buildInputs = [ pkgs.sdl3 pkgs.unicorn ];
+            buildInputs = [ pkgs.sdl3 pkgs.unicorn pkgs.libglvnd ];
             doCheck = true;
+            __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
             meta.mainProgram = "fleet-defender-port";
           };
         in {
           default = port;
           inherit port;
         });
+
+      apps = eachSystem (system: {
+        viewer = {
+          type = "app";
+          meta.description = "Inspect Fleet Defender Gold models in OpenGL";
+          program = "${self.packages.${system}.port}/bin/fleet-defender-viewer";
+        };
+      });
 
       checks = eachSystem (system: { inherit (self.packages.${system}) port; });
 

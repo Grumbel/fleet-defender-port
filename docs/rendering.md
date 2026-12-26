@@ -151,3 +151,26 @@ For live OpenGL rendering the next useful capture is the object array,
 state, transforms and projection for a whole frame. Preserve submission
 order across objects and separate the terrain, 3D scene, cockpit and HUD
 passes. Check against VGA captures before replacing any guest draw calls.
+
+## OpenGL reference viewer
+
+[scene.cpp](../src/scene.cpp) constructs a draw list from the decoded
+model. It transforms joint-local coordinates into model space and the
+camera into each joint's local space. The assembled preview uses the
+four detailed Tomcat parts, a fixed selection of stores and slot 14
+angles of zero or ±48 degrees. The camera, joint math and loadout are
+independent of the running simulator.
+
+[renderer.cpp](../src/renderer.cpp) uploads the indexed pages as an
+R8UI array, zero-padded to 256 rows, with a separate RGB palette per
+layer. Geometry without a texture uses the first loaded palette.
+The fragment shader applies masking and index bias before palette
+lookup. This preserves the source texels for later lighting and palette
+changes. The offscreen test exercises these operations with synthetic
+pages and checks the resulting pixel.
+
+The preview uses a depth buffer across parts, perspective-correct
+interpolation and triangle fans for polygons. Concave faces and
+coplanar details can differ from the original scanline rasterizer.
+PCX palettes do not reproduce the runtime VGA palette, lighting,
+weather or night effects. No guest code runs in the viewer.
