@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "machine.hpp"
+#include "draw_order.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -139,6 +140,10 @@ void test_steam(const fs::path &game) {
     key("f2");
     run(1800);
     require(green() < 500, "view did not change");
+    DrawOrderProbe probe(machine, drive);
+    key("f5");
+    run(900);
+    probe.verify();
 }
 } // namespace
 

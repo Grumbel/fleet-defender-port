@@ -53,6 +53,7 @@ struct MouseState {
 // guest's vector table. Guest code can therefore hook, chain and far-call
 // vectors exactly as it would on a PC.
 class Machine {
+    friend class DrawOrderProbe; // test-only access to the guest CPU
   public:
     struct Config {
         unsigned cycles_per_ms = 18000; // approximate instructions per ms

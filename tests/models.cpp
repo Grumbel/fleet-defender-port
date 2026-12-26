@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "model.hpp"
+#include <iostream>
+#include <stdexcept>
+
+using namespace fd;
+namespace {
+void require(bool ok, const char *why) {
+    if (!ok)
+        throw std::runtime_error(why);
+}
+
+void reject(auto decode, std::span<const std::uint8_t> data) {
+    try {
+        decode(data);
+    } catch (const std::runtime_error &) {
+        return;
+    }
+    throw std::runtime_error("accepted a malformed asset");
+}
+
+void model_test() {
+    // One two-sided plane, three vertices and a gated textured triangle.
+    std::vector<std::uint8_t> data(16);
+    data.insert(data.end(), {1,   0,   3,  0,  1, 0, // counts
+                             0,   0,   0,  0,  0, 64, 0,    0,   0,   0, 0,    128, 0,  0, 255, 255,
+                             255, 255, 0,  0,  0, 0,  0,    0,   0,   0, 1,    0,   0,  0, 0,   0,
+                             1,   0,   0,  0,  0, 0,  0x40, 2,   64,  0, 0x82, 1,   5,  3, 0,   10,
+                             20,  1,   30, 40, 2, 50, 60,   254, 123, 0, 1,    44,  255});
+    auto m = decode_3dz(data);
+    require(m.vertices[0].position[0] == -1 && m.vertices[2].displacement == 36, "vertex fields");
+    auto &commands = m.nodes[0].commands;
+    State state{};
+    require(commands.size() == 2 && !commands[0].enabled(state) && commands[1].enabled(state),
+            "condition should affect only the next command");
+    state[2] = 257;
+    require(commands[0].enabled(state) && commands[0].corners[1].v == 40 &&
+                commands[0].bias == -2 && commands[0].color == 123,
+            "texture fields");
+    for (std::size_t i = 0; i < data.size(); ++i)
+        reject(decode_3dz, std::span(data).first(i));
+    for (auto offset : {36, 62, 68, 79}) {
+        auto bad = data;
+        bad[offset] = offset == 36 ? 0 : 254;
+        reject(decode_3dz, bad);
+    }
+
+    m.nodes.resize(3, m.nodes[0]);
+    m.nodes[0].child = {1, 2};
+    m.nodes[0].two_sided = false;
+    using Order = std::vector<std::uint8_t>;
+    std::array<Coord, 1> eye{{{0, 0, -1}}};
+    require(m.draw_order(eye) == Order{1, 2}, "backface order");
+    m.nodes[0].constant = 16384;
+    require(m.draw_order(eye) == Order{2, 0, 1}, "on-plane order");
+    require(m.draw_order(eye, 2) == Order{1, 2}, "scaled plane distance");
+}
+
+void texture_test() {
+    std::vector<std::uint8_t> data(128);
+    data[0] = 10;
+    data[1] = 5;
+    data[2] = 1;
+    data[3] = 8;
+    data[8] = 255;
+    data[65] = 1;
+    data[67] = 1;
+    data.insert(data.end(), {0xff, 5, 0xff, 5, 0xff, 5, 0xff, 5, 1, 2, 0xc2, 200, 12});
+    data.resize(data.size() + 768);
+    data.back() = 250;
+    auto page = decode_pcx(data);
+    require(page.indices.size() == 256 && page.indices[251] == 5 && page.indices[253] == 2 &&
+                page.indices[255] == 200 && page.palette.back() == 250,
+            "RLE and palette");
+    data[138] = 0xc3;
+    reject(decode_pcx, data);
+    data[138] = 0xc0;
+    reject(decode_pcx, data);
+}
+} // namespace
+int main() try {
+    model_test();
+    texture_test();
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

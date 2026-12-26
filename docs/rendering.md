@@ -1,0 +1,153 @@
+<!--
+SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Fleet Defender Gold assets and renderer
+
+These findings come from the Steam F14GOLD files and a Scramble flight
+under the Linux runtime. All multibyte fields are little endian. Offsets
+in the tables are hexadecimal unless marked otherwise.
+
+## Asset selection
+
+The simulator opens loose DOS files. Scramble reads USAN01.WLD, the
+carrier and its components, the Tomcat, stores, effects, MIG23EX and
+ground objects. The loader reads 3DZ images into expanded memory and
+decodes PCX pages separately. The order of model loads matters when
+interpreting the object IDs in a trace.
+
+* F14PD01.DAT contains 231 records of 52 bytes with a sequential word ID
+  at +0, a short label at +2 and a DOS model name at +10 hex. Several
+  records refer to the same 3DZ. These IDs are distinct from the
+  simulator's per-flight model indices.
+* 234 3DZ files contain 15,425 vertices and 12,627 sorting nodes.
+  Their 64 distinct nonempty texture names all resolve. CLDWTR5.PCX
+  is the remaining PCX. Pages are single-plane 8-bit RLE, 256 pixels
+  wide, with 256 RGB triplets following a 0x0c marker at the end.
+* In the observed F5 view, model IDs 14 through 17 (decimal) correspond
+  to F14L09C, F14MNS1H, F14MPS1H and F14R09C. The halves share an
+  origin. F14LT103 and F14RT103 are separate markings. F14SMLO3,
+  F14SMC02, F14SMR01, F14SMM03 and F14SMX01 supply simpler geometry.
+
+### World files
+
+INDIA09, KOR04, MEDN01, NCN01 and USAN01 each occupy 862,992 bytes.
+The DOS reads split the 13 large banks into 32 KiB transfers.
+
+| Offset | Bytes (decimal) | Observations |
+| --- | ---: | --- |
+| 00000 | 768 | 256 RGB triples in VGA DAC range 0–63 |
+| 00300 | 65536 | First map, varies by theatre |
+| 10300 | 65536 | Second map, many 0xff entries |
+| 20300 | 65536 | Third bank, shared by some theatres |
+| 30300 | 655360 | Ten banks of apparent indexed terrain art |
+| d0300 | 9216 | 1,536 triples of signed words, likely model index and two local coordinates |
+| d2700 | 400 | Small tables, meaning unresolved |
+| d2890 | 640 | 32 slots of 20 bytes for model filenames |
+
+The first word of each triple is -1 or 0–15, consistent with the named
+slots for buildings, runway pieces, SAMs and the tower. The other words
+are within 0–127. Trace terrain sampling and placement before assigning
+map axes, elevation units, tile dimensions or a grouping to the triples.
+
+## 3DZ layout
+
+| Offset | Type | Field |
+| --- | --- | --- |
+| 00 | u16 | bounding radius |
+| 02 | char[14] | PCX filename or empty |
+| 10 | u16 G | transform count including identity |
+| 12 | u16 V | vertex count |
+| 14 | u16 N | plane and command list count |
+| 16 | (G-1) × 8 | axis byte, state slot byte, signed xyz origin words |
+| next | N × 12 | signed xyz normal words, signed 32-bit constant, flags word |
+| next | u16 | root node |
+| next | N × 2 | byte child indices, 0xff ends a branch |
+| next | V × 8 | signed local xyz words and packed flags word |
+| next | N × 2 | absolute byte offsets to command streams |
+| next | variable | one 0xff-terminated stream per node |
+
+Normals use a scale of 16384. Plane flags select the transform in the
+low 15 bits. Bit 15 enables drawing from the back. The vertex flags use
+the low **four** bits for the transform. A nonzero upper 12-bit value
+selects three consecutive displacement words in object state, added
+before rotation. This occurs on carrier wires. Joint vertices are already
+relative to their origins. Rotate locally and then add the origin. Axis
+0 selects heading, 1 pitch and 2 roll. A full turn spans 65536 units.
+For example, the left and right wings read opposite angles from slot 14
+of their respective state arrays.
+
+### Drawing commands
+
+All operands below are bytes. A prefix of 0x80 through 0xfe followed by
+a value gates just the next command on the low byte of the state word
+indexed by the low seven bits. The same node can issue several commands.
+
+| Op | Operands | Count | Interpretation |
+| --- | --- | ---: | --- |
+| 0 | vertex, color | 923 | point |
+| 1 | vertex, vertex, color | 1365 | line |
+| 2 | slot, vertex | 24 | nested object at anchor |
+| 3 | n, n vertices, color | 4008 | flat polygon |
+| 4 | n, n pairs of vertex and color | 2743 | interpolated palette indices |
+| 5 | n, n triples of vertex/u/v, bias, color | 6538 | textured polygon |
+| 6 | same as 5 | 388 | masked texture |
+
+Keep UVs and colors on corners. Shared vertices have different attributes
+across polygons. Texture coordinates are byte texel addresses. The span
+writer adds a signed bias to the sampled palette index, wrapping at 256.
+The masked path skips zero texels before addition. Op 5 has a fallback
+color when texturing is disabled. Op 6 can be skipped entirely.
+
+Op 2 indexes a 24-byte object array relative to the parent. The renderer
+limits nesting to one level. The detailed Tomcat's slots 13 and 14 place
+the two squadron markings. Slots 1–12 are store positions. The object
+array determines the loadout at runtime.
+
+## From the simulator to a native draw list
+
+These are **linear guest addresses** for Steam F14.EXE loaded at 0x5100.
+For this build the MZ header occupies 0x5400 bytes. The interpreter at
+0x60eb is at file offset 0x63eb. Recheck the signature if the load
+address, runtime or game version changes.
+
+| Address | Observed operation |
+| --- | --- |
+| 612c | Begin object, resolve model handle and set active context at DS:[69be] |
+| 5b2f | Test visibility using the model radius |
+| 570a | Prepare transforms, translations and local eye positions |
+| 5992 | Test each plane against the eye for that transform |
+| 8004, 7f8a | Walk the sorting tree and emit ordered node bytes |
+| 5afb | Clear validity flags in the transformed vertex cache |
+| 60eb | Walk the ordered bytes and fetch command streams |
+| 5bed, 5c02, 5d49 | Dispatch commands, evaluate conditions, draw attachments |
+| 7e9c | Lazily transform and project a vertex into a 32-byte cache entry |
+| 7667, 7693, 7708 | Masked and opaque texture span loops |
+
+The active context is a near pointer. Far pointers at +00, +04, +08
+and +0c address the raw model, stream offsets, vertices and transformed
+vertices. The object array is at +14, translations start at +16 (12
+bytes per group), and +52 and +54 point to matrices and state. Ordered
+node IDs start at +58 and end with 0xff. Local eyes at +158 are signed
+word triples. Matrix pairs start at +176 with a stride of 0x24.
+The transform at 0x23d8a multiplies xyz by signed matrix columns using
+32-bit accumulators.
+
+For each node, front means dot(eye, normal) ≥ -constant. DS:[006e] equal
+to 1 uses the stored constant. Other values shift it right arithmetically
+before negation. On the front visit child 1, emit the node, then visit
+child 0. On the back visit child 0, emit only if two-sided, then visit
+child 1. This ordering also handles attached objects and coplanar details.
+
+The optional Steam test in [draw_order.hpp](../tests/draw_order.hpp)
+observes 0x60eb in F5, matches the entire EMS image against the disk file,
+and compares the native traversal with the guest list including its
+terminator for all four sections, both markings, Sidewinder, Sparrow and
+fuel tank. It supplies guest eye positions. Projection, lighting, texture
+sampling and pixel coverage need separate comparisons.
+
+For live OpenGL rendering the next useful capture is the object array,
+state, transforms and projection for a whole frame. Preserve submission
+order across objects and separate the terrain, 3D scene, cockpit and HUD
+passes. Check against VGA captures before replacing any guest draw calls.

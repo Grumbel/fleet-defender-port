@@ -17,6 +17,10 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(UNICORN REQUIRED IMPORTED_TARGET unicorn)
 find_package(SDL3 REQUIRED CONFIG)
 
+add_library(models STATIC src/model.cpp)
+target_include_directories(models PUBLIC src)
+target_compile_options(models PRIVATE -Wall -Wextra)
+
 add_library(nuked_opl3 STATIC third_party/nuked-opl3/opl3.c)
 target_include_directories(nuked_opl3 SYSTEM PUBLIC third_party/nuked-opl3)
 
@@ -34,13 +38,16 @@ target_link_libraries(fleet-defender-port PRIVATE machine SDL3::SDL3)
 install(TARGETS fleet-defender-port RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(BUILD_TESTING)
+  add_executable(model-tests tests/models.cpp)
+  target_link_libraries(model-tests PRIVATE models)
+  add_test(NAME models COMMAND model-tests)
   find_program(NASM nasm REQUIRED)
   add_custom_command(OUTPUT probe.com
     COMMAND ${NASM} -f bin -o probe.com ${CMAKE_CURRENT_SOURCE_DIR}/tests/probe.asm
     DEPENDS tests/probe.asm VERBATIM)
   add_executable(machine-tests tests/machine.cpp probe.com)
   target_compile_options(machine-tests PRIVATE -Wall -Wextra)
-  target_link_libraries(machine-tests PRIVATE machine)
+  target_link_libraries(machine-tests PRIVATE machine models)
   add_test(NAME machine COMMAND machine-tests --probe probe.com)
   add_test(NAME help COMMAND fleet-defender-port --help)
   add_test(NAME missing-game COMMAND fleet-defender-port --headless --run-ms 1 missing)
